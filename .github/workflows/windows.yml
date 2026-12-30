@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       bonsai:
-        description: Also give the real Bonsai models 20 short tasks (slow)
+        description: Also give the real Bonsai models 25 tasks (slow)
         type: boolean
         default: false
 permissions:
@@ -70,11 +70,12 @@ jobs:
   bonsai:
     if: inputs.bonsai
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         size: [4B, 9B]
+        agents: [1, 4]
         shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
@@ -85,11 +86,11 @@ jobs:
       - run: dotnet build src/Clickloom.Bridge -v quiet && dotnet build src/Clickloom.Cli -v quiet
       - run: npm ci && node build.mjs --test
         working-directory: extension
-      - name: 20 tasks, one quarter of them here
+      - name: 25 tasks, one quarter of them here
         run: |
           (cd "$RUNNER_TEMP" && npx -y @puppeteer/browsers@2 install chrome@stable)
           export CHROME="$(cygpath -w "$(find "$RUNNER_TEMP" -name chrome.exe | head -1)")"
           dotnet src/Clickloom.Cli/bin/Debug/net10.0/clickloom-cli.dll --serve --bonsai ${{ matrix.size }} --data "$RUNNER_TEMP/data" > serve.txt 2>&1 &
           for i in $(seq 900); do grep -q READY serve.txt && break; sleep 1; done
           cat serve.txt
-          node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --shard ${{ matrix.shard }}/4
+          node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --shard ${{ matrix.shard }}/4 --agents ${{ matrix.agents }}

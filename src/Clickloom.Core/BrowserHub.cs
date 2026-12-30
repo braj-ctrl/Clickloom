@@ -19,6 +19,9 @@ public sealed class BrowserHub(string? pipeName = null) : IAsyncDisposable
     /// <summary>Raised when a browser connects or leaves.</summary>
     public event Action? Changed;
 
+    /// <summary>Raised when the user does something in the extension's chat. Gives the browser and the message.</summary>
+    public event Action<string, JsonNode>? Chat;
+
     public IReadOnlyCollection<string> Browsers => [.. _browsers.Keys];
 
     public void Start() => _ = Task.Run(Accept);
@@ -53,10 +56,12 @@ public sealed class BrowserHub(string? pipeName = null) : IAsyncDisposable
                         Changed?.Invoke();
                         break;
                     case "result": c.Complete(m); break;
+                    case "chat" when name is not null: Chat?.Invoke(name, m); break;
                 }
             }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or JsonException) { }
+        catch (Exception e) { Console.Error.WriteLine(e); throw; }
         finally
         {
             c.Close();
@@ -71,6 +76,13 @@ public sealed class BrowserHub(string? pipeName = null) : IAsyncDisposable
             throw new BrowserException("not_connected", $"The {browser} extension is not connected. Open {browser} and check that the extension is installed and turned on.");
         // Longer than the two minutes the user has to answer the "allow this site" page.
         return await c.Send(command, TimeSpan.FromSeconds(190), ct);
+    }
+
+    /// <summary>Shows the chat in every connected browser. A browser that has just closed is skipped.</summary>
+    public async Task ShowChat(object state)
+    {
+        foreach (var c in _browsers.Values)
+            try { await c.Write(new { type = "chat", state }, default); } catch (Exception e) when (e is IOException or ObjectDisposedException) { }
     }
 
     public async ValueTask DisposeAsync()
@@ -92,14 +104,19 @@ public sealed class BrowserHub(string? pipeName = null) : IAsyncDisposable
             var done = _waiting[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
-                await _lock.WaitAsync(ct);
-                try { await _writer.WriteLineAsync(JsonSerializer.Serialize(new { type = "command", id, command })); }
-                finally { _lock.Release(); }
+                await Write(new { type = "command", id, command }, ct);
                 return await done.Task.WaitAsync(timeout, ct);
             }
             catch (TimeoutException) { throw new BrowserException("timeout", "The browser did not answer in time."); }
             catch (Exception e) when (e is IOException or ObjectDisposedException) { throw Gone(); }
             finally { _waiting.TryRemove(id, out _); }
+        }
+
+        public async Task Write(object message, CancellationToken ct)
+        {
+            await _lock.WaitAsync(ct);
+            try { await _writer.WriteLineAsync(JsonSerializer.Serialize(message)); }
+            finally { _lock.Release(); }
         }
 
         public void Complete(JsonNode m)

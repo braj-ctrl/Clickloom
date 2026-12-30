@@ -1,4 +1,4 @@
-import { Command, CommandError, HOST_NAME, PENDING_KEY, Reply, Request } from "./types";
+import { CHAT_KEY, ChatAction, ChatState, Command, CommandError, HOST_NAME, PENDING_KEY, Reply, Request } from "./types";
 
 declare const __BROWSER__: "chrome" | "firefox";
 
@@ -15,10 +15,12 @@ function connect(): void {
   if (port) return;
   const p = chrome.runtime.connectNative(HOST_NAME);
   port = p;
-  p.onMessage.addListener((m: Request | { type: "status"; connected: boolean }) => {
+  p.onMessage.addListener((m: Request | { type: "status"; connected: boolean } | { type: "chat"; state: ChatState }) => {
     if (m.type === "status") {
       void setStatus(m.connected);
       if (m.connected) p.postMessage({ type: "hello", browser: __BROWSER__, version: chrome.runtime.getManifest().version });
+    } else if (m.type === "chat") {
+      void chrome.storage.session.set({ [CHAT_KEY]: m.state });
     } else if (m.type === "command") {
       // One command at a time, in the order they arrive.
       queue = queue.then(() => answer(p, m));
@@ -51,8 +53,17 @@ chrome.runtime.onInstalled.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connect);
-chrome.runtime.onMessage.addListener((m) => { if (m === "connect") connect(); });
+chrome.runtime.onMessage.addListener((m: "connect" | { chat: ChatAction }, sender) => {
+  // Only the extension's own pages may speak for the user, never a script inside a website.
+  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
+  if (m === "connect") connect();
+  else if (m.chat) port?.postMessage({ type: "chat", ...m.chat });
+});
 connect();
+
+// The toolbar button opens the chat beside the page.
+if (__BROWSER__ === "chrome") void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+else chrome.action.onClicked.addListener(() => void (chrome as unknown as { sidebarAction: { toggle(): Promise<void> } }).sidebarAction.toggle());
 
 // ---------- the tab the app works in ----------
 

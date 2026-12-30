@@ -22,3 +22,13 @@ export class CommandError extends Error {
 
 export const HOST_NAME = "org.clickloom.bridge";
 export const PENDING_KEY = "pendingSite";
+
+/** What the user can do in the chat. For "yes" and "no", text is the id of the question. */
+export interface ChatAction { do: "send" | "continue" | "stop" | "new" | "yes" | "no"; text?: string }
+/** The chat as the app sees it. The app sends all of it on every change. */
+export interface ChatState {
+  goal: string; running: boolean; canContinue: boolean; more: boolean;
+  lines: { who: string; text: string }[];
+  ask: { id: string; text: string } | null;
+}
+export const CHAT_KEY = "chat";

@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace Clickloom.Core;
 
-public sealed record AgentResult(bool Ok, string Answer, int Steps);
+public sealed record AgentResult(bool Ok, string Answer, int Steps) { public bool Interrupted { get; init; } }
 
 public sealed class AgentOptions
 {
@@ -21,7 +21,13 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
 {
     const int KeepHistory = 12, MaxNote = 1500;
     readonly AgentOptions _options = options ?? new();
-    readonly List<string> _history = [];
+
+    /// <summary>What was done so far. Pass in a saved one to go on where a stopped job was.</summary>
+    public List<string> History { get; init; } = [];
+    /// <summary>Called before and after every action, so progress can be saved.</summary>
+    public Action? Changed { get; init; }
+    /// <summary>Asked before every action. True ends the run early, for example because the user wrote something.</summary>
+    public Func<bool>? Interrupt { get; init; }
 
     static readonly string[] Actions =
         ["open", "search", "click", "type", "submit", "select", "scroll_down", "scroll_up", "back", "read", "read_table", "done", "give_up"];
@@ -70,13 +76,14 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
         int repeats = 0, badAnswers = 0;
         for (var step = 1; step <= _options.MaxSteps; step++)
         {
-            var page = await Snapshot(ct);
+            if (Interrupt?.Invoke() == true) return new(false, "", step - 1) { Interrupted = true };
+            var page = await Page.Snapshot(hub, browser, ct);
             JsonNode answer;
             try { answer = Parse(await model.Ask(System, Prompt(task, page), Schema, ct)); }
             catch (FormatException e)
             {
                 if (++badAnswers >= 3) return new(false, "The AI model kept giving answers that could not be used.", step);
-                Remember(step, "(unreadable answer)", e.Message);
+                Remember("(unreadable answer)", e.Message);
                 continue;
             }
             badAnswers = 0;
@@ -92,10 +99,15 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
             previous = key;
             if (repeats >= 3 && !action.StartsWith("scroll")) return new(false, "Stopped, because the AI model kept repeating the same step.", step);
 
+            // Noted before it happens: if the PC stops right now, nobody can tell whether it happened.
+            History.Add($"{History.Count + 1}. {label} -> Unknown: the job was stopped during this step. Look whether it already happened before doing it again.");
+            Changed?.Invoke();
             string outcome;
             try { outcome = await Act(action, element, text, page, label, ct); }
             catch (BrowserException e) when (e.Code != "not_connected") { outcome = "Failed: " + e.Message; }
-            Remember(step, label, outcome);
+            History.RemoveAt(History.Count - 1);
+            Remember(label, outcome);
+            Changed?.Invoke();
             if (outcome.StartsWith("Failed")) log("   " + outcome);
         }
         return new(false, $"Stopped after {_options.MaxSteps} steps without finishing.", _options.MaxSteps);
@@ -110,7 +122,7 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
                 return "Opened.";
             case "search":
                 var hits = await search.Find(text, ct);
-                if (hits.Count > 0) return "Results:\n" + string.Join("\n", hits.Select(h => $"- {h.Title} | {h.Url} | {Cut(h.Snippet, 160)}"));
+                if (hits.Count > 0) return "Results:\n" + string.Join("\n", hits.Select(h => $"- {h.Title} | {h.Url} | {Page.Cut(h.Snippet, 160)}"));
                 log("   The built-in search found nothing, so the browser searches instead.");
                 await Send(new { name = "open", url = string.Format(_options.BrowserSearchUrl, Uri.EscapeDataString(text)) });
                 return "The search page is open in the browser.";
@@ -142,51 +154,21 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
     static bool IsSearchField(JsonNode item) =>
         (string?)item["role"] is "searchbox" or "search" || ((string?)item["name"] ?? "").Contains("search", StringComparison.OrdinalIgnoreCase);
 
-    async Task<JsonNode?> Snapshot(CancellationToken ct)
-    {
-        try { return await hub.Send(browser, new { name = "snapshot" }, ct); }
-        catch (BrowserException e) when (e.Code == "no_page") { return null; }
-        catch (BrowserException e) when (e.Code != "not_connected") { return new JsonObject { ["problem"] = e.Message }; }
-    }
-
     string Prompt(string task, JsonNode? page)
     {
         var s = new StringBuilder($"Task: {task}\n\nHistory:\n");
-        if (_history.Count == 0) s.Append("(nothing yet)\n");
+        if (History.Count == 0) s.Append("(nothing yet)\n");
         // Old results are long and rarely needed, so only the newest keep their full text.
-        var start = Math.Max(0, _history.Count - KeepHistory);
-        for (var i = start; i < _history.Count; i++) s.Append(i >= _history.Count - 3 ? Cut(_history[i], 6000) : Cut(_history[i], MaxNote / 5)).Append('\n');
-        s.Append("\n<page>\n");
-        if (page is null) s.Append("No page is open yet.\n");
-        else if (page["problem"] is { } p) s.Append($"The page could not be read: {p}\n");
-        else
-        {
-            s.Append($"Address: {page["url"]}\nTitle: {Safe((string?)page["title"])}\n\nElements:\n");
-            foreach (var i in page["items"]!.AsArray())
-            {
-                s.Append($"[{i!["ref"]}] {i["role"]} \"{Safe((string?)i["name"])}\"");
-                if (i["value"] is { } v) s.Append($" value=\"{Safe((string?)v)}\"");
-                if (i["checked"] is { } c) s.Append((bool)c ? " checked" : " not checked");
-                if (i["disabled"] is not null) s.Append(" disabled");
-                if (i["options"] is JsonArray o) s.Append(" options: " + Safe(string.Join(" | ", o.Select(x => (string?)x))));
-                s.Append('\n');
-            }
-            if ((int?)page["hiddenItems"] is > 0 and var more) s.Append($"({more} more elements are not listed)\n");
-            s.Append($"\nStart of the page text:\n{Safe((string?)page["text"])}\n");
-        }
-        return s.Append("</page>\n\nWhat is the next action?").ToString();
+        var start = Math.Max(0, History.Count - KeepHistory);
+        for (var i = start; i < History.Count; i++) s.Append(i >= History.Count - 3 ? Page.Cut(History[i], 6000) : Page.Cut(History[i], MaxNote / 5)).Append('\n');
+        return s.Append($"\n{Page.Describe(page)}\n\nWhat is the next action?").ToString();
     }
 
-    void Remember(int step, string what, string outcome) => _history.Add($"{step}. {what} -> {Safe(outcome)}");
+    void Remember(string what, string outcome) => History.Add($"{History.Count + 1}. {what} -> {Page.Safe(outcome)}");
 
     static JsonNode Parse(string raw)
     {
-        // Small models sometimes wrap the JSON in other text.
-        int from = raw.IndexOf('{'), to = raw.LastIndexOf('}');
-        if (from < 0 || to < from) throw new FormatException("The answer was not JSON.");
-        JsonNode n;
-        try { n = JsonNode.Parse(raw[from..(to + 1)])!; }
-        catch (JsonException) { throw new FormatException("The answer was not valid JSON."); }
+        var n = Page.ParseJson(raw);
         if (n["action"]?.GetValueKind() != JsonValueKind.String || !Actions.Contains((string)n["action"]!)) throw new FormatException("The action must be one of: " + string.Join(", ", Actions));
         if (n["element"] is not JsonValue e || !e.TryGetValue<int>(out _)) n["element"] = 0;
         if (n["text"]?.GetValueKind() != JsonValueKind.String) n["text"] = "";
@@ -201,7 +183,7 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
             "open" => $"Open {text}",
             "search" => $"Search for \"{text}\"",
             "click" => $"Click \"{name}\"",
-            "type" => $"Type \"{Cut(text, 80)}\" into \"{name}\"",
+            "type" => $"Type \"{Page.Cut(text, 80)}\" into \"{name}\"",
             "submit" => $"Press Enter in \"{name}\"",
             "select" => $"Choose \"{text}\" in \"{name}\"",
             "read" => "Read the page",
@@ -211,8 +193,4 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
             _ => action.Replace('_', ' '),
         };
     }
-
-    // Stops a page from pretending that the page section has ended.
-    static string Safe(string? s) => (s ?? "").Replace("<page>", "", StringComparison.OrdinalIgnoreCase).Replace("</page>", "", StringComparison.OrdinalIgnoreCase);
-    static string Cut(string s, int max) => s.Length <= max ? s : s[..max] + "…";
 }

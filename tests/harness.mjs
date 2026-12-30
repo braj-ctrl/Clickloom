@@ -35,7 +35,7 @@ export async function startBrowser() {
   const browser = firefox
     ? spawn(process.execPath, [process.env.WEB_EXT, "run", "--source-dir", ext, "--firefox", process.env.FIREFOX, "--no-input", "--no-reload", "--arg=-headless"], { env, stdio: "inherit" })
     : spawn(chrome, [`--user-data-dir=${profile}`, `--load-extension=${ext}`, `--disable-extensions-except=${ext}`, "--no-first-run", "--no-default-browser-check",
-    "--no-proxy-server", ...(process.env.CI_NO_SANDBOX ? ["--no-sandbox"] : []), "--headless=new", "about:blank"], { env, stdio: "ignore" });
+    "--no-proxy-server", ...(process.env.CI_NO_SANDBOX ? ["--no-sandbox"] : []), "--headless=new", "--remote-debugging-port=0", "about:blank"], { env, stdio: "ignore" });
   return {
     /** Runs one task with the command line version of the app. */
     run: (args) => new Promise((resolve) => {
@@ -43,6 +43,28 @@ export async function startBrowser() {
       let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
       p.on("close", (code) => resolve({ code, out }));
     }),
+    /** Keeps the app's shared chat running, without its window. */
+    async serveChat(args) {
+      const p = spawn("dotnet", [dll("Clickloom.Cli", "clickloom-cli.dll"), "--chat", ...args], { env });
+      await new Promise((resolve, reject) => { let out = ""; const see = (d) => { out += d; if (out.includes("READY")) resolve(); if (process.env.VERBOSE) console.log("APP " + d); }; p.stdout.on("data", see); p.stderr.on("data", see); p.on("close", () => reject(new Error(out))); });
+      return () => new Promise((r) => { p.on("close", r); p.kill(); });
+    },
+    /** Opens one of the extension's own pages in Chrome. Returns a function that runs code in it. */
+    async openPage(name) {
+      const debug = `http://127.0.0.1:${(await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]}`;
+      const target = await (await fetch(`${debug}/json/new?chrome-extension://${chromeId}/${name}`, { method: "PUT" })).json();
+      const ws = new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((r) => (ws.onopen = r));
+      let id = 0; const waiting = new Map();
+      ws.onmessage = (e) => { const m = JSON.parse(e.data); waiting.get(m.id)?.(m.result); };
+      const send = (method, params) => new Promise((r) => { waiting.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
+      const run = async (expression) => { const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; };
+      run.picture = async (file) => {
+        await send("Emulation.setDeviceMetricsOverride", { width: 380, height: 760, deviceScaleFactor: 2, mobile: false });
+        await writeFile(file, Buffer.from((await send("Page.captureScreenshot", {})).data, "base64"));
+      };
+      return run;
+    },
     async stop() {
       if (windows) try { execFileSync("taskkill", ["/pid", String(browser.pid), "/t", "/f"], { stdio: "ignore" }); } catch { /* already closed */ }
       else browser.kill();

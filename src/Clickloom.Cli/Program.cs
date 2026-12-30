@@ -1,5 +1,6 @@
 // Runs one task from the command line. Made for testing.
 // Risky steps are refused unless --yes is given.
+using System.Text.Json;
 using Clickloom.Core;
 
 string? Arg(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
@@ -27,10 +28,15 @@ if (args.Contains("--serve"))
 }
 
 var task = Arg("--task");
-if (task is null)
+var jobFile = Arg("--job");
+var saved = args.Contains("--continue") ? JsonSerializer.Deserialize<Job>(File.ReadAllText(jobFile!)) : null;
+if (task is null && saved is null && !args.Contains("--chat"))
 {
     Console.Error.WriteLine("""
         clickloom-cli --task "what to do" --llm http://127.0.0.1:8080/v1 [--model name] [--search http://127.0.0.1:8888] [--browser chrome|firefox] [--yes]
+                     [--agents 4|1] [--job file]   Four agents work together unless --agents 1 is given.
+        clickloom-cli --continue --job file ...   Goes on with a stopped job.
+        clickloom-cli --chat --data folder ...       Keeps running, and takes its tasks from the extension's chat.
         For a cloud model: --service Claude|DeepSeek|Gemini, with the key in the CLICKLOOM_KEY variable.
         """);
     return 2;
@@ -50,12 +56,28 @@ for (var end = DateTime.UtcNow.AddSeconds(60); !hub.Browsers.Contains(browser);)
     await Task.Delay(200);
 }
 var yes = args.Contains("--yes");
-var agent = new Agent(model, hub, browser, new SearxSearch(http, Arg("--search") ?? "http://127.0.0.1:8888"),
-    q => { Console.WriteLine($"   Approval {(yes ? "given" : "refused")}: {q.ReplaceLineEndings(" ")}"); return Task.FromResult(yes); }, Console.WriteLine,
-    new AgentOptions { BrowserSearchUrl = Arg("--search-page") ?? new AgentOptions().BrowserSearchUrl });
+var search = new SearxSearch(http, Arg("--search") ?? "http://127.0.0.1:8888");
+var searchPage = Arg("--search-page") ?? new AgentOptions().BrowserSearchUrl;
+Func<string, Task<bool>> approve = q => { Console.WriteLine($"   Approval {(yes ? "given" : "refused")}: {q.ReplaceLineEndings(" ")}"); return Task.FromResult(yes); };
+void Say(string who, string text) => Console.WriteLine(who == "" ? "   " + text : $"{who}: {text}");
+var teamOptions = new TeamOptions { Agent = new AgentOptions { MaxSteps = 20, BrowserSearchUrl = searchPage } };
+if (args.Contains("--chat"))
+{
+    var chat = new ChatSession(hub, new TaskStore(Path.Combine(Arg("--data")!, "tasks")), (_, _) => Task.FromResult<IModel?>(model), (_, _) => Task.FromResult<ISearch>(search), teamOptions);
+    Console.WriteLine("READY");
+    await Task.Delay(Timeout.Infinite);
+}
 try
 {
-    var r = await agent.Run(task);
+    AgentResult r;
+    if (Arg("--agents") == "1" && saved is null)
+        r = await new Agent(model, hub, browser, search, approve, Console.WriteLine, new AgentOptions { BrowserSearchUrl = searchPage }).Run(task!);
+    else
+    {
+        var team = new Team(model, hub, browser, search, approve, Say, job => { if (jobFile is not null) File.WriteAllText(jobFile, JsonSerializer.Serialize(job)); }, teamOptions);
+        r = saved is null ? await team.Start(task!) : await team.Continue(saved);
+        if (jobFile is not null) File.Delete(jobFile);
+    }
     Console.WriteLine($"{(r.Ok ? "DONE" : "NOT DONE")} after {r.Steps} steps: {r.Answer}");
     return r.Ok ? 0 : 1;
 }

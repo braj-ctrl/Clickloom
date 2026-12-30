@@ -13,7 +13,7 @@ for (const browser of ["chrome", "firefox"]) {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   await build({
-    entryPoints: ["background", "page", "allow", "popup"].map((n) => `src/${n}.ts`),
+    entryPoints: ["background", "page", "allow", "chat"].map((n) => `src/${n}.ts`),
     outdir: out, bundle: true, format: "iife", target: ["chrome120", "firefox140"], define: { __BROWSER__: JSON.stringify(browser) },
   });
   await cp("static", out, { recursive: true });
@@ -22,14 +22,15 @@ for (const browser of ["chrome", "firefox"]) {
     name: "Clickloom",
     version,
     description: "Lets the Clickloom app on your PC click, type and read on the sites you allow.",
-    permissions: ["nativeMessaging", "scripting", "storage", "tabs", "alarms"],
+    permissions: ["nativeMessaging", "scripting", "storage", "tabs", "alarms", ...(browser === "chrome" ? ["sidePanel"] : [])],
     optional_host_permissions: ["https://*/*", "http://*/*"],
     ...(test && { host_permissions: ["http://127.0.0.1/*"] }),
-    action: { default_popup: "popup.html", default_title: "Clickloom" },
+    action: { default_title: "Open the Clickloom chat" },
     ...(browser === "chrome"
-      ? { key: chromeKey, minimum_chrome_version: "120", background: { service_worker: "background.js" } }
+      ? { key: chromeKey, minimum_chrome_version: "120", background: { service_worker: "background.js" }, side_panel: { default_path: "chat.html" } }
       : {
           background: { scripts: ["background.js"] },
+          sidebar_action: { default_panel: "chat.html", default_title: "Clickloom", open_at_install: false },
           browser_specific_settings: { gecko: { id: FIREFOX_ID, strict_min_version: "140.0", data_collection_permissions: { required: ["websiteContent", "browsingActivity"] } } },
         }),
   };
