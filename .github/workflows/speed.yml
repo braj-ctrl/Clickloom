@@ -10,7 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         size: [4B, 9B]
-        args: ["", "-ngl 0 --device none", "-ngl 0 --device none -np 1", "-ngl 0 --device none -np 1 -t 4"]
+        agents: [1, 4]
+        args: ["", "-t 4"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -27,5 +28,5 @@ jobs:
           dotnet src/Clickloom.Cli/bin/Debug/net10.0/clickloom-cli.dll --serve --bonsai ${{ matrix.size }} --data "$RUNNER_TEMP/data" > serve.txt 2>&1 &
           for i in $(seq 900); do grep -qE "READY|Unhandled" serve.txt && break; sleep 1; done
           cat serve.txt; grep -q READY serve.txt
-          timeout 1200 node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --agents 4 --tasks 5-8 || true
+          timeout 1200 node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --agents ${{ matrix.agents }} --tasks 5-12 || true
           grep -iE "device|vulkan|thread|n_slots|n_ctx|re-processing|checkpoint|warn|system_info|cancel" llama.log | cut -c1-220 | head -80

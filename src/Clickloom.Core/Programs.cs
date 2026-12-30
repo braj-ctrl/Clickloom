@@ -137,6 +137,6 @@ public sealed class Bonsai(string dataDir, HttpClient http)
             "/health", http, TimeSpan.FromMinutes(3), ct: ct);
 
     /// <summary>Thinking is off: it makes each step several times slower on an ordinary PC.</summary>
-    public static IModel Model(HttpClient http, LocalServer server) => new OpenAiFormatModel(http, server.BaseUrl + "/v1", "bonsai", null, JsonMode.Schema,
+    public static IModel Model(HttpClient http, string baseUrl) => new OpenAiFormatModel(http, baseUrl, "bonsai", null, JsonMode.Schema,
         new JsonObject { ["temperature"] = 0.2, ["max_tokens"] = 1024, ["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false } });
 }

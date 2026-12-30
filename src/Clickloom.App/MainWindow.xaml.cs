@@ -274,7 +274,7 @@ public partial class MainWindow : Window
             _llama = await _bonsai.Start(size, ct);
             _llamaSize = size;
         }
-        return Bonsai.Model(_http, _llama);
+        return Bonsai.Model(_http, _llama.BaseUrl + "/v1");
     }
 
     async Task<ISearch> GetSearch(ChatSession chat, CancellationToken ct)
