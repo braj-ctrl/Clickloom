@@ -133,10 +133,10 @@ public sealed class Bonsai(string dataDir, HttpClient http)
 
     public Task<LocalServer> Start(string size, CancellationToken ct = default) =>
         LocalServer.Start(FindServer() ?? throw new InvalidOperationException("The AI engine is not installed."),
-            port => ["-m", ModelPath(size), "--host", "127.0.0.1", "--port", port.ToString(), "-c", "16384", "-ngl", "99", "--jinja"],
+            port => ["-m", ModelPath(size), "--host", "127.0.0.1", "--port", port.ToString(), "-c", "16384", "-ngl", "99", "--jinja", .. (Environment.GetEnvironmentVariable("CLICKLOOM_LLAMA_ARGS") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)],
             "/health", http, TimeSpan.FromMinutes(3), ct: ct);
 
     /// <summary>Thinking is off: it makes each step several times slower on an ordinary PC.</summary>
-    public static IModel Model(HttpClient http, LocalServer server) => new OpenAiFormatModel(http, server.BaseUrl + "/v1", "bonsai", null, JsonMode.Schema,
+    public static IModel Model(HttpClient http, string baseUrl) => new OpenAiFormatModel(http, baseUrl, "bonsai", null, JsonMode.Schema,
         new JsonObject { ["temperature"] = 0.2, ["max_tokens"] = 1024, ["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false } });
 }

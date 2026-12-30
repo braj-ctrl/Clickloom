@@ -40,7 +40,7 @@ static class Page
                 s.Append('\n');
             }
             if ((int?)page["hiddenItems"] is > 0 and var more) s.Append($"({more} more elements are not listed. Scroll, or use find.)\n");
-            s.Append($"\nStart of the page text:\n{Safe((string?)page["text"])}\n");
+            s.Append($"\n{((bool?)page["whole"] == true ? "All the text of the page (nothing more to read or scroll to)" : "Start of the page text")}:\n{Safe((string?)page["text"])}\n");
         }
         return s.Append("</page>").ToString();
     }

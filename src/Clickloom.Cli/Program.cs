@@ -33,7 +33,7 @@ var saved = args.Contains("--continue") ? JsonSerializer.Deserialize<Job>(File.R
 if (task is null && saved is null && !args.Contains("--chat") && Arg("--record") is null && Arg("--play") is null)
 {
     Console.Error.WriteLine("""
-        clickloom-cli --task "what to do" --llm http://127.0.0.1:8080/v1 [--model name] [--search http://127.0.0.1:8888] [--browser chrome|firefox] [--yes]
+        clickloom-cli --task "what to do" --llm http://127.0.0.1:8080/v1 [--search http://127.0.0.1:8888] [--browser chrome|firefox] [--yes]
                      [--agents 4|1] [--job file]   Four agents work together unless --agents 1 is given.
         clickloom-cli --continue --job file ...   Goes on with a stopped job.
         clickloom-cli --chat --data folder ...       Keeps running, and takes its tasks from the extension's chat.
@@ -43,12 +43,12 @@ if (task is null && saved is null && !args.Contains("--chat") && Arg("--record")
         """);
     return 2;
 }
-using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) }; // as in the app
 var browser = Arg("--browser") ?? "chrome";
 var service = Arg("--service");
 var model = service is not null
     ? Settings.CloudModel(http, service, Arg("--model") ?? new Settings().ModelNames[service], Environment.GetEnvironmentVariable("CLICKLOOM_KEY") ?? throw new ArgumentException("Set CLICKLOOM_KEY."))
-    : new OpenAiFormatModel(http, Arg("--llm") ?? "http://127.0.0.1:8080/v1", Arg("--model") ?? "local", null, JsonMode.Schema);
+    : Bonsai.Model(http, Arg("--llm") ?? "http://127.0.0.1:8080/v1"); // the same settings as in the app
 
 await using var hub = new BrowserHub(Environment.GetEnvironmentVariable("CLICKLOOM_PIPE"));
 hub.Notice += t => Console.WriteLine("   " + t);
