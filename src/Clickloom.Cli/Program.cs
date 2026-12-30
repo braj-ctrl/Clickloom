@@ -43,7 +43,7 @@ if (task is null && saved is null && !args.Contains("--chat") && Arg("--record")
         """);
     return 2;
 }
-using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) }; // as in the app
 var browser = Arg("--browser") ?? "chrome";
 var service = Arg("--service");
 var model = service is not null

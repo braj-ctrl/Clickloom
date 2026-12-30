@@ -1,6 +1,6 @@
 // Gives a real AI model 20 short 5 long and 9 hard web tasks on local test pages, and counts how many it gets right.
 // Usage: node bench.mjs --llm http://127.0.0.1:8080/v1 [--agents 4|1] [--tasks 26-34] [--shard 0/4] [--out result.json]
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { writeFile } from "node:fs/promises";
 import { listen, startBrowser } from "./harness.mjs";
 
@@ -98,13 +98,32 @@ tasks.push(
   ["For each of the 8 customers on the invoices page, look up the invoice total and send a message on the contact page with the customer as name, billing@mail.test as email, topic Sales, and the total as message.", () => got(8, customers.map((c, i) => ({ name: c, message: String(totals[i]) })))],
 );
 const [firstTask, lastTask] = arg("--tasks", `1-${tasks.length}`).split("-").map(Number);
+// Passes every question on to the AI, and notes how long each one took and why it ended.
+const llm = arg("--llm", "http://127.0.0.1:8080/v1");
+const calls = [];
+const watch = createServer(async (req, res) => {
+  const chunks = []; for await (const c of req) chunks.push(c);
+  const body = Buffer.concat(chunks).toString(), t = Date.now();
+  try {
+    // Not fetch, which gives up after 5 minutes.
+    const [status, text] = await new Promise((done, fail) => {
+      const q = request(llm + req.url, { method: "POST", headers: { "Content-Type": "application/json" } }, async (r) => { let all = ""; for await (const c of r.setEncoding("utf8")) all += c; done([r.statusCode, all]); });
+      res.on("close", () => q.destroy()); q.on("error", fail); q.end(body);
+    });
+    const j = JSON.parse(text), m = j.timings ?? {};
+    calls.push({ role: JSON.parse(body).messages[0].content.match(/You are the (\w+)/)?.[1] ?? "browser", s: Math.round((Date.now() - t) / 1000), end: j.choices?.[0]?.finish_reason, read: m.prompt_n, reused: m.cache_n, readPerS: Math.round(m.prompt_per_second), wrote: m.predicted_n, wrotePerS: Math.round(m.predicted_per_second * 10) / 10 });
+    console.log("CALL " + JSON.stringify(calls.at(-1)) + (calls.at(-1).wrote > 300 ? "\n     long answer: " + j.choices[0].message.content.slice(0, 1500) : ""));
+    res.writeHead(status, { "Content-Type": "application/json" }).end(text);
+  } catch (e) { console.log(`CALL failed after ${Math.round((Date.now() - t) / 1000)} s: ${e.message}`); res.writeHead(503).end("{}"); }
+});
+const watched = await listen(watch);
 const browser = await startBrowser();
 const results = [];
 for (const [i, [text, check]] of tasks.entries()) {
   if (i % shards !== shard || i + 1 < firstTask || i + 1 > lastTask) continue;
   sent = [];
   const t = Date.now();
-  const r = await browser.run(["--task", `Open ${web} and do this there: ${text}`, "--llm", arg("--llm", "http://127.0.0.1:8080/v1"), "--search", search, "--yes", "--secret", "Blue-42", "--agents", arg("--agents", "4")]);
+  const r = await browser.run(["--task", `Open ${web} and do this there: ${text}`, "--llm", watched, "--search", search, "--yes", "--secret", "Blue-42", "--agents", arg("--agents", "4")]);
   const seconds = Math.round((Date.now() - t) / 1000), end = r.out.match(/(DONE|NOT DONE) after (\d+) steps: ([\s\S]*)$/);
   const ok = r.code === 0 && Boolean(check((end?.[3] ?? "").trim()));
   results.push({ task: i + 1, text, ok, steps: Number(end?.[2] ?? 0), seconds });
@@ -113,6 +132,6 @@ for (const [i, [text, check]] of tasks.entries()) {
 for (const [name, part] of [["short", results.filter((r) => r.task <= 20)], ["long", results.filter((r) => r.task > 20 && r.task <= 25)], ["hard", results.filter((r) => r.task > 25)]])
   console.log(`RESULT ${name}: ${part.filter((r) => r.ok).length} of ${part.length}, ${part.reduce((n, r) => n + r.seconds, 0)} s`);
 if (arg("--out")) await writeFile(arg("--out"), JSON.stringify(results, null, 2));
-for (const s of [site, none]) { s.closeAllConnections(); s.close(); }
+for (const s of [site, none, watch]) { s.closeAllConnections(); s.close(); }
 await browser.stop();
 process.exit(0);

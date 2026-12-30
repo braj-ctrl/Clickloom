@@ -1,0 +1,31 @@
+name: Speed test
+on: { push: { branches: [speed-test] } }
+permissions: { contents: read }
+defaults: { run: { shell: bash } }
+jobs:
+  speed:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [4B, 9B]
+        args: ["", "-ngl 0 --device none", "-ngl 0 --device none -np 1", "-ngl 0 --device none -np 1 -t 4"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: dotnet build src/Clickloom.Bridge -v quiet && dotnet build src/Clickloom.Cli -v quiet
+      - run: npm ci && node build.mjs --test
+        working-directory: extension
+      - env: { CLICKLOOM_LLAMA_ARGS: "${{ matrix.args }} --log-file llama.log" }
+        run: |
+          (cd "$RUNNER_TEMP" && npx -y @puppeteer/browsers@2 install chrome@stable)
+          export CHROME="$(cygpath -w "$(find "$RUNNER_TEMP" -name chrome.exe | head -1)")"
+          dotnet src/Clickloom.Cli/bin/Debug/net10.0/clickloom-cli.dll --serve --bonsai ${{ matrix.size }} --data "$RUNNER_TEMP/data" > serve.txt 2>&1 &
+          for i in $(seq 900); do grep -qE "READY|Unhandled" serve.txt && break; sleep 1; done
+          cat serve.txt; grep -q READY serve.txt
+          timeout 1200 node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --agents 4 --tasks 5-8 || true
+          grep -iE "device|vulkan|thread|n_slots|n_ctx|re-processing|checkpoint|warn|system_info|cancel" llama.log | cut -c1-220 | head -80
