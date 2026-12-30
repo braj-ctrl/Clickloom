@@ -1,0 +1,95 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bonsai:
+        description: Also give the real Bonsai models 20 short tasks (slow)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: choco install nsis -y --no-progress
+      - run: PATH="$PATH:/c/Program Files (x86)/NSIS" ./build.sh
+      - run: dotnet build src/Clickloom.Cli -v quiet
+      - run: ./tests/windows-app.ps1
+        shell: powershell
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Clickloom-Setup
+          path: |
+            out/Clickloom-Setup.exe
+            out/screen.png
+  browsers:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: dotnet build src/Clickloom.Bridge -v quiet && dotnet build src/Clickloom.Cli -v quiet
+      - run: npm ci && npm run check && node build.mjs --test
+        working-directory: extension
+      - name: Get the browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/b" && cd "$RUNNER_TEMP/b"
+          if [ "${{ matrix.browser }}" = chrome ]; then
+            npx -y @puppeteer/browsers@2 install chrome@stable
+            echo "CHROME=$(cygpath -w "$(find "$PWD" -name chrome.exe | head -1)")" >> "$GITHUB_ENV"
+          else
+            npm init -y >/dev/null && npm install --silent web-ext@8
+            echo "WEB_EXT=$(cygpath -w "$PWD/node_modules/web-ext/bin/web-ext.js")" >> "$GITHUB_ENV"
+            echo 'FIREFOX=C:\Program Files\Mozilla Firefox\firefox.exe' >> "$GITHUB_ENV"
+          fi
+      - run: node tests/e2e.mjs
+        env: { BROWSER: "${{ matrix.browser }}" }
+  bonsai:
+    if: inputs.bonsai
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [4B, 9B]
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: dotnet build src/Clickloom.Bridge -v quiet && dotnet build src/Clickloom.Cli -v quiet
+      - run: npm ci && node build.mjs --test
+        working-directory: extension
+      - name: 20 tasks, one quarter of them here
+        run: |
+          (cd "$RUNNER_TEMP" && npx -y @puppeteer/browsers@2 install chrome@stable)
+          export CHROME="$(cygpath -w "$(find "$RUNNER_TEMP" -name chrome.exe | head -1)")"
+          dotnet src/Clickloom.Cli/bin/Debug/net10.0/clickloom-cli.dll --serve --bonsai ${{ matrix.size }} --data "$RUNNER_TEMP/data" > serve.txt 2>&1 &
+          for i in $(seq 900); do grep -q READY serve.txt && break; sleep 1; done
+          cat serve.txt
+          node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --shard ${{ matrix.shard }}/4

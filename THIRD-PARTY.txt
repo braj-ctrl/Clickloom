@@ -1,0 +1,7 @@
+Clickloom is under the MIT licence (see LICENSE). It is shipped with, or downloads, these programs under their own licences:
+
+- SearXNG, AGPL-3.0-or-later. It runs as a separate program in the "search" folder, which holds its licence and its complete source code. The files run.py, settings.yml and build.py in that folder are under the AGPL-3.0-or-later too.
+- Python, Python Software Foundation licence, and the Python packages SearXNG needs (licences in search/python/Lib/site-packages).
+- .NET, MIT.
+- Anthropic library for .NET, MIT.
+- Downloaded on first use, not included: llama.cpp (MIT) and Bonsai 2 by PrismML (Apache 2.0).

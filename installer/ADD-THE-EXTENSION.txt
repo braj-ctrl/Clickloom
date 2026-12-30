@@ -1,0 +1,16 @@
+ADD THE EXTENSION (test version)
+
+The extensions are not in the browser stores yet, so for now you add them by hand.
+
+Chrome
+  1. Open chrome://extensions
+  2. Turn on "Developer mode" at the top right.
+  3. Click "Load unpacked" and choose this folder:
+     %LOCALAPPDATA%\Programs\Clickloom\extension-chrome
+
+Firefox (stays only until Firefox closes, until Mozilla has signed the extension)
+  1. Open about:debugging#/runtime/this-firefox
+  2. Click "Load Temporary Add-on" and choose:
+     %LOCALAPPDATA%\Programs\Clickloom\extension-firefox\manifest.json
+
+Then start Clickloom. It says when the extension is connected.

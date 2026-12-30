@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 34rem; margin: 15vh auto; padding: 0 1.5rem; }
+h1 { font-size: 1.5rem; }
+button { font: inherit; padding: .5rem 1rem; border: 1px solid GrayText; border-radius: 6px; cursor: pointer; }
+.main { background: #1f5fbf; border-color: #1f5fbf; color: #fff; }
+.popup { width: 16rem; margin: 1rem; }

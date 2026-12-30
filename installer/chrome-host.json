@@ -1,0 +1,7 @@
+{
+  "name": "org.clickloom.bridge",
+  "description": "Connects the Clickloom extension to the Clickloom app",
+  "path": "clickloom-bridge.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://kbdippbpghcdbbknpdmbmhbaelagobla/"]
+}
