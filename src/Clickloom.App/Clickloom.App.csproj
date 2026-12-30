@@ -4,6 +4,8 @@
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <AssemblyName>Clickloom</AssemblyName>
+    <!-- Text fields need the keyboard's language, and stop the app without this. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../Clickloom.Core/Clickloom.Core.csproj" /></ItemGroup>
 </Project>

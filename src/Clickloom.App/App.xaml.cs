@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows.Media;
@@ -13,6 +14,8 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Numbers and dates that the agents exchange look the same on every PC.
+        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (e.Args is ["--check-windows", var folder]) { CheckWindows(folder); return; }
         _single = new Mutex(true, $"Clickloom-{Environment.UserName}", out var first);
         if (!first) { MessageBox.Show("Clickloom is already open.", "Clickloom"); Shutdown(); return; }

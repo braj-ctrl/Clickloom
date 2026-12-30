@@ -17,7 +17,18 @@ $app = Start-Process "$dir\Clickloom.exe" -PassThru
 Start-Sleep 15
 $app.Refresh()
 Check "the app starts and shows its window (title: $($app.MainWindowTitle))" (-not $app.HasExited -and $app.MainWindowTitle -eq "Clickloom")
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+$typed = ""
+try {
+  $id = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty), "Input"
+  $box = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
+  $box.SetFocus()
+  Start-Sleep 1
+  [System.Windows.Forms.SendKeys]::SendWait("find a lamp")
+  Start-Sleep 1
+  $typed = $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+} catch { "     $_" }
+Check "a person can type in the chat box (typed: $typed)" ($typed -eq "find a lamp")
 $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
 [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
