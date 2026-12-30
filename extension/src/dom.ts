@@ -23,11 +23,19 @@ export function visible(el: Element): boolean {
   return el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true } as CheckVisibilityOptions) ?? true;
 }
 
+/** A label can hold its own dropdown, whose options are not part of the name. */
+function labelText(label: HTMLElement): string {
+  if (!label.querySelector("select, textarea")) return label.innerText;
+  const copy = label.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll("select, textarea, script, style").forEach((e) => e.remove());
+  return copy.textContent ?? "";
+}
+
 export function nameOf(el: Element): string {
   const labelledBy = el.getAttribute("aria-labelledby")?.split(/\s+/)
     .map((id) => (el.getRootNode() as Document).getElementById?.(id)?.textContent ?? "").join(" ");
   const labels = (el as HTMLInputElement).labels;
-  const label = labels?.length ? [...labels].map((l) => l.innerText).join(" ") : "";
+  const label = labels?.length ? [...labels].map(labelText).join(" ") : "";
   const button = el instanceof HTMLInputElement && /^(submit|button|reset)$/.test(el.type) ? el.value || el.type : "";
   const inner = el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement ? "" : (el as HTMLElement).innerText;
   return clean(el.getAttribute("aria-label")) || clean(labelledBy) || clean(label) || clean(button) || clean(inner) ||

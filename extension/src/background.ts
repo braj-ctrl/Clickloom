@@ -191,7 +191,7 @@ async function recordHere(id: number): Promise<void> {
 // ---------- commands ----------
 
 type Answer = { ok: true; result: unknown } | { ok: false; code: string; error: string };
-interface Look { url: string; text: string; items: { ref: number }[]; hiddenItems: number; dialog?: string; size: number; tables?: unknown[] }
+interface Look { url: string; text: string; whole?: boolean; items: { ref: number }[]; hiddenItems: number; dialog?: string; size: number; tables?: unknown[] }
 
 // A page can hold frames, which are pages of their own. An element's number says which frame it is in: 20003 is the
 // third element of frame 2 in this list, and numbers below 10000 are the page itself.
@@ -234,6 +234,7 @@ async function inPage(command: Command): Promise<unknown> {
   useful.forEach(({ look }, i) => {
     page.items.push(...look.items.slice(0, 40).map((item) => ({ ...item, ref: item.ref + (i + 1) * FRAME })));
     if (look.text) page.text += ` [In a frame:] ${look.text.slice(0, 1000)}`;
+    if (look.text.length > 1000) page.whole = false;
     page.dialog ??= look.dialog;
   });
   return page;

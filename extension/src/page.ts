@@ -48,7 +48,7 @@ interface Item {
     });
     const open = [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")].filter(visible).at(-1);
     const dialog = open && (clean(open.getAttribute("aria-label")) || clean((open as HTMLElement).innerText, 300) || "(no text)");
-    return { url: location.href, title: clean(document.title), text: clean(document.body?.innerText, MAX_TEXT), dialog, items, hiddenItems: total - items.length, size: innerWidth * innerHeight };
+    return { url: location.href, title: clean(document.title), text: clean(document.body?.innerText, MAX_TEXT), whole: clean(document.body?.innerText, MAX_TEXT + 1).length <= MAX_TEXT, dialog, items, hiddenItems: total - items.length, size: innerWidth * innerHeight };
   }
 
   // ---------- waiting until the page has reacted ----------
@@ -188,7 +188,7 @@ interface Item {
       case "locate": return locateRef(c);
       case "submit": watch(); return submit(c.ref);
       case "select": watch(); return act(c.ref, () => select(c.ref, c.option));
-      case "scroll": scrollBy({ top: (c.direction === "up" ? -0.8 : 0.8) * innerHeight, behavior: "instant" }); return {};
+      case "scroll": { const from = scrollY; scrollBy({ top: (c.direction === "up" ? -0.8 : 0.8) * innerHeight, behavior: "instant" }); return { moved: Math.abs(scrollY - from) > 1 }; }
       case "find": return findText(c.text);
       case "read": return { url: location.href, title: document.title, text: (document.body?.innerText ?? "").slice(0, MAX_READ) };
       case "read_table": return readTable();

@@ -81,7 +81,7 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
           - done_when: what must be true or known afterwards, so the checker can check it
 
         Rules:
-        - Use as few steps as possible. A simple goal is one step. Do not make separate steps for single clicks.
+        - Use as few steps as possible. A simple goal is one step. Do not make separate steps for single clicks, or for only opening a page: that belongs in the step that uses the page.
         - Repeating work, such as the same thing for five people, is one step for each.
         - When a step failed, plan another way. Do not plan the same step again.
         - Never plan again what is listed under "Already allowed and carried out", unless the goal asks for it more than once.

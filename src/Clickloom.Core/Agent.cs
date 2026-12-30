@@ -158,9 +158,9 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
                     _ => (object)new { name = "select", @ref = element, option = text },
                 });
                 Worked?.Invoke(new() { Action = action, Target = sent?["target"]?.DeepClone() as JsonObject, Text = secret || action is "click" or "submit" ? "" : text, Secret = secret, Ask = risky, Expect = Page.Caused(sent) });
-                return secret ? "Done. The user typed the password." : "Done.";
-            case "scroll_down": await Send(new { name = "scroll", direction = "down" }); return "Scrolled.";
-            case "scroll_up": await Send(new { name = "scroll", direction = "up" }); return "Scrolled.";
+                return secret ? "Done. The user typed the password." : action is "type" or "select" ? "Done. Only filled in: if nothing changed, press the button that belongs to it, such as Search, Filter or Send." : "Done.";
+            case "scroll_down": return Scrolled(await Send(new { name = "scroll", direction = "down" }));
+            case "scroll_up": return Scrolled(await Send(new { name = "scroll", direction = "up" }));
             case "find": return $"Went to: {(string?)(await Send(new { name = "find", text }))?["found"]}";
             case "back": await Send(new { name = "back" }); Worked?.Invoke(new() { Action = "back" }); return "Went back.";
             case "wait": await Task.Delay(3000, ct); return "Waited.";
@@ -175,6 +175,8 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
                 return "Tables: " + Part(tables ?? "");
             default: return $"Failed: unknown action {action}.";
         }
+
+        static string Scrolled(JsonNode? r) => (bool?)r?["moved"] == false ? "Failed: the page does not scroll any further. You already see all of it, so use what is there or go to another page." : "Scrolled.";
 
         async Task<JsonNode?> Send(object command)
         {
