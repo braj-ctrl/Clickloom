@@ -71,11 +71,16 @@ export const isSecret = (el: Element) => el instanceof HTMLInputElement && el.ty
 
 /** Several ways to find the same element again later. */
 export function targetOf(el: Element): Target {
-  return { role: roleOf(el), name: nameOf(el), id: el.id, field: el.getAttribute("name") ?? "", path: pathOf(el) };
+  return { role: roleOf(el), name: nameOf(el), id: el.id, field: el.getAttribute("name") ?? "", path: pathOf(el), frame: frameName() };
+}
+
+function frameName(): string {
+  return self === top ? "" : location.pathname;
 }
 
 /** Looks for the element in each way in turn. Says which way worked, or gives nothing when the page has no clear match. */
 export function locate(t: Target): { el: Element; by: "name" | "id" | "field" | "position" } | undefined {
+  if ((t.frame ?? "") !== frameName()) return undefined;
   const seen = [...all(document)].filter((el) => visible(el) && roleOf(el) === t.role);
   const atPath = (el: Element) => t.path !== "" && pathOf(el) === t.path;
   const only = (list: Element[]) => list.length === 1 ? list[0] : list.find((el) => t.id !== "" && el.id === t.id) ?? list.find(atPath);

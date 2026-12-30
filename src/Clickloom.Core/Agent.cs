@@ -19,7 +19,7 @@ public sealed class AgentOptions
 /// </summary>
 public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch search, AskUser user, Action<string> log, AgentOptions? options = null)
 {
-    const int KeepHistory = 12, MaxNote = 1500;
+    const int KeepHistory = 12, PartSize = 5000, MaxNote = 1500;
     readonly List<string> _news = [];
     readonly AgentOptions _options = options ?? new();
 
@@ -33,7 +33,7 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
     public Func<bool>? Interrupt { get; init; }
 
     static readonly string[] Actions =
-        ["open", "search", "click", "type", "submit", "select", "scroll_down", "scroll_up", "back", "close_tab", "read", "read_table", "done", "give_up"];
+        ["open", "search", "click", "type", "submit", "select", "scroll_down", "scroll_up", "find", "back", "wait", "close_tab", "read", "read_table", "done", "give_up"];
 
     static readonly JsonObject Schema = new()
     {
@@ -60,9 +60,11 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
         - submit: press Enter in field "element"
         - select: choose the option "text" in dropdown "element"
         - scroll_down, scroll_up, back
+        - find: go to the place on the page where the words in "text" are. Good for long pages.
+        - wait: wait 3 seconds, when the page is still loading
         - close_tab: close this tab or popup window, and go back to the one before it
-        - read: get the full text of the page
-        - read_table: get the tables on the page
+        - read: get the text of the page. A long text comes in parts: use read again for the next part.
+        - read_table: get the tables on the page, in parts too
         - done: the task is finished; put the full answer for the user in "text"
         - give_up: the task cannot be done; say why in "text"
 
@@ -105,7 +107,7 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
             var key = $"{action}|{element}|{text}|{(string?)page?["url"]}";
             repeats = key == previous ? repeats + 1 : 0;
             previous = key;
-            if (repeats >= 3 && !action.StartsWith("scroll")) return new(false, "Stopped, because the AI model kept repeating the same step.", step);
+            if (repeats >= 3 && !action.StartsWith("scroll") && !(action.StartsWith("read") && _long is not null && _from < _long.Length)) return new(false, "Stopped, because the AI model kept repeating the same step.", step);
 
             // Noted before it happens: if the PC stops right now, nobody can tell whether it happened.
             History.Add($"{History.Count + 1}. {label} -> Unknown: the job was stopped during this step. Look whether it already happened before doing it again.");
@@ -159,16 +161,18 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
                 return secret ? "Done. The user typed the password." : "Done.";
             case "scroll_down": await Send(new { name = "scroll", direction = "down" }); return "Scrolled.";
             case "scroll_up": await Send(new { name = "scroll", direction = "up" }); return "Scrolled.";
+            case "find": return $"Went to: {(string?)(await Send(new { name = "find", text }))?["found"]}";
             case "back": await Send(new { name = "back" }); Worked?.Invoke(new() { Action = "back" }); return "Went back.";
+            case "wait": await Task.Delay(3000, ct); return "Waited.";
             case "close_tab": await Send(new { name = "close_tab" }); Worked?.Invoke(new() { Action = "close_tab" }); return "Closed.";
             case "read":
                 var read = (string?)(await Send(new { name = "read" }))?["text"];
                 Worked?.Invoke(new() { Action = "read" });
-                return "Page text: " + read;
+                return "Page text: " + Part(read ?? "");
             case "read_table":
                 var tables = (await Send(new { name = "read_table" }))?["tables"]?.ToJsonString();
                 Worked?.Invoke(new() { Action = "read_table" });
-                return "Tables: " + tables;
+                return "Tables: " + Part(tables ?? "");
             default: return $"Failed: unknown action {action}.";
         }
 
@@ -178,6 +182,18 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
             if (Page.News(result) is { Length: > 0 } news) { _news.Add(news); log("   " + news); }
             return result;
         }
+    }
+
+    // A small model cannot take in a long text at once, so it gets one part each time it reads the same page.
+    string? _long;
+    int _from;
+    string Part(string text)
+    {
+        if (text != _long || _from >= text.Length) (_long, _from) = (text, 0);
+        var part = text.Substring(_from, Math.Min(PartSize, text.Length - _from));
+        _from += part.Length;
+        var left = text.Length - _from;
+        return part + (left > 0 ? $"\n(Part of a long text. {left} more characters: use the same action again to get the next part.)" : text.Length > PartSize ? "\n(This was the last part.)" : "");
     }
 
     static bool IsSearchField(JsonNode item) =>
@@ -215,6 +231,7 @@ public sealed class Agent(IModel model, BrowserHub hub, string browser, ISearch 
             "type" => $"Type \"{Page.Cut(text, 80)}\" into \"{name}\"",
             "submit" => $"Press Enter in \"{name}\"",
             "select" => $"Choose \"{text}\" in \"{name}\"",
+            "find" => $"Look for \"{Page.Cut(text, 80)}\" on the page",
             "read" => "Read the page",
             "read_table" => "Read the tables",
             "done" => "Finished",

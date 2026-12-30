@@ -17,6 +17,8 @@ public sealed class ModelException(string message, Exception? inner = null) : Ex
 {
     /// <summary>True when the same question may work a little later, such as when the service is busy.</summary>
     public bool MayPass { get; init; }
+    /// <summary>True when the question was too long for the model.</summary>
+    public bool TooLong { get; init; }
 }
 
 public enum JsonMode
@@ -51,7 +53,7 @@ public sealed class OpenAiFormatModel(HttpClient http, string baseUrl, string mo
             using var response = await http.SendAsync(request, ct);
             var text = await response.Content.ReadAsStringAsync(ct);
             if (!response.IsSuccessStatusCode)
-                throw new ModelException($"The AI service answered with error {(int)response.StatusCode}: {text[..Math.Min(text.Length, 300)]}") { MayPass = (int)response.StatusCode is 408 or 429 or >= 500 };
+                throw new ModelException($"The AI service answered with error {(int)response.StatusCode}: {text[..Math.Min(text.Length, 300)]}") { MayPass = (int)response.StatusCode is 408 or 429 or >= 500, TooLong = (int)response.StatusCode is 400 or 413 && text.Contains("context", StringComparison.OrdinalIgnoreCase) };
             return (string?)JsonNode.Parse(text)?["choices"]?[0]?["message"]?["content"] ?? throw new ModelException("The AI service sent an empty answer.");
         }
         catch (HttpRequestException e) { throw new ModelException($"Could not reach the AI service at {baseUrl}.", e) { MayPass = true }; }

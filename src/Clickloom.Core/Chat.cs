@@ -62,10 +62,12 @@ public sealed class ChatSession
         (_hub, _stores, _store, _model, _search, _options) = (hub, stores, stores.Tasks, model, search, options ?? new());
         _tasks = _store.Load();
         foreach (var t in _tasks.Where(t => t.Status == TaskStatus.Running)) t.Status = TaskStatus.Stopped; // the app was closed in the middle
+        if (_tasks.FirstOrDefault() is { Job: not null } last) _now = last;
         hub.Chat += (browser, m) => FromExtension(browser, m);
         hub.Changed += ToExtensions;
         hub.Notice += t => { lock (_lock) if (_running is null) return; Say(Team.Info, t); };
         Changed += ToExtensions;
+        ToExtensions(); // a browser may have connected already
     }
 
     public ChatView View(string? id = null)

@@ -30,6 +30,16 @@ const pages = {
   "/doors": `<title>Doors</title><a href="/table" target="_blank" rel="noopener">New tab</a> <button onclick="window.open('/sign','s','width=400,height=300')">Popup</button>
     <button onclick="setTimeout(()=>window.open('/table'),1500)">Late tab</button> <a href="/file" download>Get file</a> <button onclick="document.querySelector('dialog').showModal()">Notice</button>
     <dialog>We use cookies<button onclick="this.parentNode.close()">Fine</button></dialog> <button onclick="alert('hello');document.title='Answered'">Box</button>`,
+  "/frame": `<title>Framed</title><h1>Outside</h1><iframe src="/inner" width="400" height="200"></iframe>`,
+  "/inner": `<label>Code <input name="code"></label><button onclick="parent.document.title='Got '+document.querySelector('input').value">Check code</button>`,
+  "/slow": `<title>Slow</title><button onclick="setTimeout(()=>{document.getElementById('o').innerHTML='<button onclick=\\'document.title=&quot;Second done&quot;\\'>Second</button> Total is 77'},1200)">First</button><div id="o"></div>`,
+  "/long": `<title>Long</title>${Array.from({ length: 400 }, (_, i) => `<p style="height:30px"><a href="#${i}">Row ${i}</a></p>`).join("")}<button onclick="document.title='Reached'">The last button</button>`,
+  "/odd": `<title>Odd</title><label>Day <input type="date" name="d"></label><label>How many <input type="number" name="n"></label><div contenteditable="true" aria-label="Note"></div>
+    <label><input type="checkbox" name="ok"> I agree to that</label><label for="r2">Large</label><input type="radio" id="r2" name="size" value="L">
+    <input aria-label="Controlled"><button aria-label="Total" onclick="document.title=[d.value,n.value,document.querySelector('[contenteditable]').textContent,ok.checked,r2.checked,seen].join('|')"><svg width="20" height="20"></svg></button>
+    <button>Twin</button><button>Twin</button><input type="checkbox" disabled aria-label="Locked">
+    <script>const [d,n,ok,r2]=["[name=d]","[name=n]","[name=ok]","#r2"].map(q=>document.querySelector(q));let seen="";document.querySelector("[aria-label=Controlled]").addEventListener("input",e=>{seen=e.target.value.toUpperCase()})</script>`,
+  "/many": `<title>Many</title><table>${Array.from({ length: 400 }, (_, i) => `<tr><td>Row ${i} value</td><td>${"x".repeat(40)}</td></tr>`).join("")}</table>`,
   "/sign": `<title>Sign here</title><button onclick="window.close()">Finish</button>`,
   "/results": `<title>Results</title><a href="/table">Lamp prices</a>`,
 };
@@ -53,7 +63,7 @@ const llm = createServer((q, s) => {
     if (hold === (role ?? "browser") && !release) await new Promise((r) => (release = r));
     if (role || team) {
       asked.push([role ?? "browser", prompt]);
-      if (typeof team?.[role ?? "browser"]?.[0] === "number") { s.statusCode = team[role ?? "browser"].shift(); return s.end("no"); }
+      if (typeof team?.[role ?? "browser"]?.[0] === "number") { s.statusCode = team[role ?? "browser"].shift(); return s.end("the request exceeds the context size"); }
     }
     if (role) return s.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(team[role].shift()) } }] }));
     if (team) script = [team.browser.shift()];
@@ -138,7 +148,7 @@ const tests = {
     posts.length = 0;
     const first = await runTeam({
       planner: [plan("order as Ann", "read the price list")], checker: [ok],
-      browser: [["open", "", web + "/form"], ["type", "Your name", "Ann"], ["click", "Place it"], ["done", "", "ordered"], ["open", "", web + "/table"], 400],
+      browser: [["open", "", web + "/form"], ["type", "Your name", "Ann"], ["click", "Place it"], ["done", "", "ordered"], ["open", "", web + "/table"], 401],
     }, "--task", "order and price", "--job", jobFile, "--yes");
     assert.equal(first.code, 1); assert.match(first.out, /ERROR/); assert.ok(existsSync(jobFile));
     const second = await runTeam({ planner: [finish("Ordered, 42.50")], browser: [503, ["done", "", "Lamp 42.50"]], checker: [ok], judge: [accept] }, "--continue", "--job", jobFile, "--yes");
@@ -280,6 +290,80 @@ Object.assign(tests, {
     assert.equal(rec.code, 0, rec.out);
     assert.deepEqual(JSON.parse(await readFile(file, "utf8")).Steps.map((s) => [s.Action, s.Expect ?? ""]), [["open", ""], ["click", "popup"], ["click", "closed"]]);
     const r = await replay(file, 2); assert.equal(r.code, 0, r.out);
+  },
+});
+const one = (steps) => run([...steps, ["done", "", "ok"]], "--yes");
+Object.assign(tests, {
+  "works inside a frame of the same site": async () => {
+    const r = await one([["open", "", web + "/frame"], ["type", "Code", "x7"], ["click", "Check code"]]);
+    assert.match(prompts[3], /Title: Got x7/, r.out);
+    const file = temp("frame.json");
+    await byAi([["open", "", web + "/frame"], ["type", "Code", "x7"], ["click", "Check code"], ["read"]], "--save", file);
+    const again = await replay(file, 2, "--yes"); assert.equal(again.code, 0, again.out);
+  },
+  "waits for content that appears a moment after a click": async () => {
+    await one([["open", "", web + "/slow"], ["click", "First"], ["click", "Second"]]);
+    assert.match(prompts[2], /Total is 77/); assert.match(prompts[3], /Title: Second done/);
+  },
+  "reaches the end of a very long page": async () => {
+    await one([["open", "", web + "/long"], ["find", "", "row 300"], ["find", "", "Last button"], ["click", "The last button"]]);
+    assert.match(prompts[2], /Went to: Row 300[^]*"Row 301"/);
+    assert.match(prompts.at(-1), /Title: Reached/, prompts.at(-1).slice(0, 1500));
+  },
+  "fills in dates, numbers, notes, checkboxes and fields that react to typing": async () => {
+    const r = await one([["open", "", web + "/odd"], ["type", "Day", "2027-02-03"], ["type", "How many", "4"], ["type", "Note", "héllo 你好 🙂"], ["click", "I agree"], ["click", "Large"], ["type", "Controlled", "abc"], ["click", "Total"], ["click", "Locked"]]);
+    assert.match(prompts[8], /Title: 2027-02-03\|4\|héllo 你好 🙂\|true\|true\|ABC/, r.out); assert.match(prompts[9], /disabled/);
+  },
+  "a replay does not guess between two buttons that look the same": async () => {
+    const file = temp("twin.json");
+    await writeFile(file, JSON.stringify({ Name: "x", Steps: [{ Action: "open", Text: web + "/odd" }, { Action: "click", Target: { role: "button", name: "Twin", id: "", field: "", path: "" } }] }));
+    const r = await replay(file, 1); assert.equal(r.code, 1); assert.match(r.out, /Twin/);
+  },
+});
+Object.assign(tests, {
+  "a long job of 60 steps finishes, and its prompts stay short": async () => {
+    const twenty = (k) => plan(...Array.from({ length: 20 }, (_, i) => `do part ${k * 20 + i}`)), fact = "A long report about one part. ".repeat(40);
+    const r = await runTeam({
+      planner: [twenty(0), twenty(1), twenty(2), finish("All 60 parts are done")],
+      browser: Array.from({ length: 60 }, (_, i) => [["read"], ["done", "", `${fact} number ${i}`]]).flat(), checker: Array(60).fill(ok), judge: [accept],
+    }, "--task", "sixty parts");
+    assert.equal(r.code, 0, r.out.slice(-500));
+    const longest = Math.max(...asked.map((a) => a[1].length));
+    assert.ok(longest < 35_000, `longest prompt: ${longest}`);
+  },
+  "a prompt that is too long for the model is shortened, not fatal": async () => {
+    const r = await runTeam({ planner: [plan("x")], browser: [["open", "", web + "/long"], 413, ["done", "", "ok"]], checker: [ok], judge: [accept] }, "--task", "x");
+    assert.equal(r.code, 0, r.out);
+    const [before, after] = asked.filter((a) => a[0] === "browser").slice(1).map((a) => a[1]);
+    assert.ok(after.length < before.length * 0.8); assert.match(after, /What is the next action/); assert.match(after, /^Task: x/);
+  },
+  "reads a long table to the end, part by part": async () => {
+    await one([["open", "", web + "/many"], ...Array(6).fill(["read_table"])]);
+    assert.match(prompts.at(-1), /Row 399 value/); assert.match(prompts.at(-1), /last part/);
+  },
+  "the app is killed in the middle, and the job goes on after a restart next to a damaged file": async () => {
+    if (firefox) return "skipped in Firefox: its pages cannot be driven from here";
+    const data = await mkdtemp(path.join(tmpdir(), "clickloom-kill-")), args = ["--data", data, "--llm", ai, "--search", find];
+    asked = []; prompts = []; posts.length = 0;
+    team = { planner: [plan("order as Eve", "read the price list")], checker: [ok], judge: [], browser: [["open", "", web + "/form"], ["type", "Your name", "Eve"], ["click", "Place it"], ["done", "", "ordered"], ["open", "", web + "/table"]] };
+    let kill = await browser.serveChat(args);
+    const chat = await browser.openPage("chat.html");
+    const until = async (js) => { for (let i = 0; i < 150; i++) { if (await chat(js)) return; await new Promise((r) => setTimeout(r, 200)); } throw new Error(`Never true: ${js}\n${await chat("document.body.innerText")}`); };
+    await until(`!document.getElementById("input").disabled`);
+    await chat(`document.getElementById("input").value = "Order as Eve, then read the prices"; document.getElementById("send").click()`);
+    await until(`!document.getElementById("ask").hidden`); await chat(`document.getElementById("yes").click()`);
+    while (team.browser.length) await new Promise((r) => setTimeout(r, 50));
+    await kill("SIGKILL");
+    await writeFile(path.join(data, "tasks", "broken.dat"), "{ not a file");
+    team = { planner: [finish("Ordered; 42.50")], checker: [ok], judge: [accept], browser: [["read_table"], ["done", "", "Lamp 42.50"]] };
+    kill = await browser.serveChat(args);
+    await until(`!document.getElementById("input").disabled`);
+    assert.equal(await chat(`document.querySelectorAll(".answer").length`), 0);
+    await until(`!document.getElementById("continue").hidden`); // the stopped task is shown again by itself
+    await chat(`document.getElementById("continue").click()`);
+    await until(`document.querySelector(".answer")?.innerText.includes("Ordered; 42.50")`);
+    assert.equal(posts.length, 1);
+    await kill();
   },
 });
 let failed = 0;

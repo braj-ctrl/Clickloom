@@ -75,7 +75,7 @@ export async function startBrowser() {
     async serveChat(args) {
       const p = spawn("dotnet", [dll("Clickloom.Cli", "clickloom-cli.dll"), "--chat", ...args], { env });
       await new Promise((resolve, reject) => { let out = ""; const see = (d) => { out += d; if (out.includes("READY")) resolve(); if (process.env.VERBOSE) console.log("APP " + d); }; p.stdout.on("data", see); p.stderr.on("data", see); p.on("close", () => reject(new Error(out))); });
-      return () => new Promise((r) => { p.on("close", r); p.kill(); });
+      return (signal) => new Promise((r) => { p.on("close", r); p.kill(signal); });
     },
     /** Records what happens in the browser while "during" runs. */
     async record(file, during) {

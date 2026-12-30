@@ -36,14 +36,18 @@ public sealed class Job
     /// <summary>Risky steps the user allowed, such as sending a form. These must not happen twice by accident.</summary>
     public List<string> Allowed { get; init; } = [];
     public int Plans { get; set; }
+    public int Rejections { get; set; }
     public int Actions { get; set; }
 }
 
 public sealed class TeamOptions
 {
     public AgentOptions Agent { get; init; } = new() { MaxSteps = 20 };
+    /// <summary>How many plans in a row may fail to get a single step done.</summary>
     public int MaxPlans { get; init; } = 8;
-    public int MaxActions { get; init; } = 300;
+    public int MaxRejections { get; init; } = 5;
+    /// <summary>Enough for several hours of work.</summary>
+    public int MaxActions { get; init; } = 3000;
     public int TriesPerStep { get; init; } = 2;
 }
 
@@ -140,7 +144,7 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
             while (Inbox.TryDequeue(out var note))
             {
                 job.Notes.Add(note);
-                job.Plans = 0;
+                (job.Plans, job.Rejections) = (0, 0);
                 why = $"The user just wrote: {note}\nAnswer in your message, and plan what is still to do with this in mind.";
             }
             var step = why is null ? job.Steps.FirstOrDefault(s => s.State == StepState.Todo) : null;
@@ -177,6 +181,7 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
             var (met, accepted) = ((bool)v["goal_met"]!, (bool)v["accepted"]!);
             Talk(job, Judge, Planner, Text(v["message"]));
             if (accepted && Inbox.IsEmpty) return new(met, answer, job.Actions);
+            if (!accepted && ++job.Rejections >= _options.MaxRejections) return End(job, $"Stopped, because the judge did not accept the result {job.Rejections} times. The last reason: {Text(v["message"])}");
             if (!accepted) why = $"The judge did not accept this answer: {Page.Safe(Page.Cut(answer, 1000))}\nThe judge says: {Page.Safe(Text(v["message"]))}";
         }
     }
@@ -219,6 +224,7 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
             if (check.Ok)
             {
                 step.State = StepState.Done;
+                job.Plans = 0;
                 Talk(job, Checker, Planner, check.Message);
                 return;
             }
@@ -250,7 +256,9 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
         if (job.Skills.Count > 0) s.Append("\nLearned from similar tasks, and checked by the user. Use it where it fits, and put the useful parts into your steps:\n" + string.Join("\n", job.Skills) + "\n");
         s.Append("\nSteps so far:\n");
         if (job.Steps.Count == 0) s.Append("(none yet)\n");
-        foreach (var x in job.Steps) s.Append($"- [{x.State}] {x.Text}\n").Append(x.Report == "" ? "" : $"  Report: {Page.Safe(Page.Cut(x.Report, 1000))}\n").Append(x.State == StepState.Failed && x.Advice != "" ? $"  Problem: {Page.Safe(x.Advice)}\n" : "");
+        // A long job has many reports. They share the room there is, so the prompt always fits a small model.
+        var room = Math.Clamp(12000 / Math.Max(1, job.Steps.Count), 80, 1000);
+        foreach (var x in job.Steps.TakeLast(150)) s.Append($"- [{x.State}] {Page.Cut(x.Text, Math.Max(120, room / 2))}\n").Append(x.Report == "" ? "" : $"  Report: {Page.Safe(Page.Cut(x.Report, room))}\n").Append(x.State == StepState.Failed && x.Advice != "" ? $"  Problem: {Page.Safe(x.Advice)}\n" : "");
         Allowed(s, job);
         if (job.Messages.Count > 0) s.Append("\nLast messages in the team:\n" + string.Join("\n", job.Messages.TakeLast(6).Select(m => Page.Cut(m, 300))) + "\n");
         return s.ToString();
@@ -311,6 +319,8 @@ public sealed class PatientModel(IModel inner, Action<string> log) : IModel
         for (var i = 0; ; i++)
         {
             try { return await inner.Ask(system, user, schema, ct); }
+            // Keeps the start (the task) and the end (the newest page and the question), and drops the middle.
+            catch (ModelException e) when (e.TooLong && user.Length > 4000) { user = $"{user[..(user.Length * 3 / 10)]}\n(left out to save room)\n{user[^(user.Length * 4 / 10)..]}"; i--; continue; }
             catch (ModelException e) when (e.MayPass && i < Waits.Length) { log($"   {e.Message} Trying again in {Waits[i]} seconds."); }
             await Task.Delay(TimeSpan.FromSeconds(Waits[i]), ct);
         }

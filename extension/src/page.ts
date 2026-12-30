@@ -13,21 +13,23 @@ interface Item {
   const g = globalThis as unknown as { __clickloom?: (c: Command) => unknown };
   if (g.__clickloom) return;
 
-  const MAX_ITEMS = 120, MAX_TEXT = 3000, MAX_READ = 20_000;
+  const MAX_ITEMS = 120, MAX_TEXT = 3000, MAX_READ = 100_000;
   let refs = new Map<number, Element>();
 
   class PageError extends Error { constructor(public code: string, m: string) { super(m); } }
 
   function snapshot() {
     refs = new Map();
-    const items: Item[] = [];
-    let total = 0;
-    for (const el of all(document)) {
-      if (el instanceof HTMLInputElement && el.type === "hidden") continue;
-      if (!visible(el)) continue;
-      total++;
-      if (items.length >= MAX_ITEMS) continue;
-      const ref = items.length + 1;
+    let found = [...all(document)].filter((el) => !(el instanceof HTMLInputElement && el.type === "hidden") && visible(el));
+    const total = found.length;
+    if (total > MAX_ITEMS) {
+      // The page is too long to list, so the list follows the scrolling: what is on screen comes first.
+      const away = (el: Element) => { const r = el.getBoundingClientRect(); return r.bottom < 0 ? -r.bottom : r.top > innerHeight ? r.top - innerHeight : 0; };
+      const near = new Set(found.map((el) => ({ el, d: away(el) })).sort((x, y) => x.d - y.d).slice(0, MAX_ITEMS).map((x) => x.el));
+      found = found.filter((el) => near.has(el));
+    }
+    const items = found.map((el, i): Item => {
+      const ref = i + 1;
       const name = nameOf(el);
       const item: Item = { ref, role: roleOf(el), name };
       if (el instanceof HTMLInputElement) {
@@ -42,11 +44,32 @@ interface Item {
       if ((el as HTMLButtonElement).disabled) item.disabled = true;
       if (risky(el, name)) item.risky = true;
       refs.set(ref, el);
-      items.push(item);
-    }
+      return item;
+    });
     const open = [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")].filter(visible).at(-1);
     const dialog = open && (clean(open.getAttribute("aria-label")) || clean((open as HTMLElement).innerText, 300) || "(no text)");
-    return { url: location.href, title: clean(document.title), text: clean(document.body?.innerText, MAX_TEXT), dialog, items, hiddenItems: total - items.length };
+    return { url: location.href, title: clean(document.title), text: clean(document.body?.innerText, MAX_TEXT), dialog, items, hiddenItems: total - items.length, size: innerWidth * innerHeight };
+  }
+
+  // ---------- waiting until the page has reacted ----------
+
+  let changedAt = 0;
+  let watcher: MutationObserver | undefined;
+  function watch() {
+    watcher?.disconnect();
+    changedAt = 0;
+    watcher = new MutationObserver(() => { changedAt = Date.now(); });
+    watcher.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["open", "hidden", "class", "style", "aria-expanded"] });
+  }
+  /** Waits until the page has changed and is quiet again, or until it is clear that nothing will change. */
+  async function settle(patience: number) {
+    const start = Date.now();
+    while (Date.now() - start < 5000) {
+      if (changedAt ? Date.now() - changedAt > 350 : Date.now() - start > patience) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    watcher?.disconnect();
+    return {};
   }
 
   function find(ref: number): HTMLElement {
@@ -55,6 +78,24 @@ interface Item {
     if ((el as HTMLButtonElement).disabled) throw new PageError("disabled", `Element ${ref} is disabled.`);
     el.scrollIntoView({ block: "center", behavior: "instant" });
     return el as HTMLElement;
+  }
+
+  /** Scrolls to the smallest element that shows these words. */
+  function findText(text: string) {
+    const want = clean(text, 1000).toLowerCase();
+    if (!want) throw new PageError("not_found", "Say which words to look for.");
+    const named = [...all(document)].find((el) => visible(el) && nameOf(el).toLowerCase().includes(want));
+    let hit: Element | undefined = named;
+    if (!hit) {
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (!hit && walk.nextNode()) {
+        const el = walk.currentNode.parentElement;
+        if (el && !/^(script|style|noscript)$/i.test(el.tagName) && clean(el.innerText, 100_000).toLowerCase().includes(want) && visible(el)) hit = el;
+      }
+    }
+    if (!hit) throw new PageError("not_found", `The words "${clean(text)}" are not on the page.`);
+    hit.scrollIntoView({ block: "center", behavior: "instant" });
+    return { found: clean((hit as HTMLElement).innerText || nameOf(hit), 300) };
   }
 
   /** Finds a saved element again, and gives it a number that the other commands take. */
@@ -141,20 +182,22 @@ interface Item {
     switch (c.name) {
       case "snapshot": return snapshot();
       case "target": return { target: targetOf(find(c.ref)) };
-      case "click": return click(c.ref);
-      case "type": return act(c.ref, () => type(c.ref, c.text, c.secret));
+      case "settle": return settle(c.patience);
+      case "click": watch(); return click(c.ref);
+      case "type": watch(); return act(c.ref, () => type(c.ref, c.text, c.secret));
       case "locate": return locateRef(c);
-      case "submit": return submit(c.ref);
-      case "select": return act(c.ref, () => select(c.ref, c.option));
+      case "submit": watch(); return submit(c.ref);
+      case "select": watch(); return act(c.ref, () => select(c.ref, c.option));
       case "scroll": scrollBy({ top: (c.direction === "up" ? -0.8 : 0.8) * innerHeight, behavior: "instant" }); return {};
+      case "find": return findText(c.text);
       case "read": return { url: location.href, title: document.title, text: (document.body?.innerText ?? "").slice(0, MAX_READ) };
       case "read_table": return readTable();
       default: throw new PageError("unknown", "Unknown page command.");
     }
   }
 
-  g.__clickloom = (c) => {
-    try { return { ok: true, result: run(c) }; }
+  g.__clickloom = async (c) => {
+    try { return { ok: true, result: await run(c) }; }
     catch (e) { return { ok: false, code: e instanceof PageError ? e.code : "failed", error: e instanceof Error ? e.message : String(e) }; }
   };
 })();

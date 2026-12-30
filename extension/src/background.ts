@@ -101,10 +101,12 @@ function webUrl(text: string): URL {
 }
 
 async function waitForLoad(tabId: number): Promise<void> {
-  const end = Date.now() + LOAD_TIMEOUT;
-  while (Date.now() < end) {
+  const start = Date.now();
+  while (Date.now() - start < LOAD_TIMEOUT) {
     const tab = await chrome.tabs.get(tabId);
-    if (tab.status === "complete") return;
+    // A new window is empty, and counts as complete, for a moment before its page starts to load.
+    const empty = (!tab.url || tab.url === "about:blank") && Date.now() - start < 3000;
+    if (tab.status === "complete" && !empty) return;
     await sleep(100);
   }
   // A page that never finishes loading is often usable already, so carry on.
@@ -158,7 +160,7 @@ async function startRecording(): Promise<unknown> {
   await chrome.storage.session.set({ [RECORD_KEY]: tab.id });
   await setTabs([tab.id]);
   await chrome.action.setBadgeText({ text: "rec" });
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["record.js"] });
+  await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["record.js"] });
   await recorded({ action: "open", text: tab.url!, secret: false, risky: false }, tab.id);
   return {};
 }
@@ -182,26 +184,75 @@ async function recordHere(id: number): Promise<void> {
     const { url } = await chrome.tabs.get(id);
     if (id !== (await recordTab()) || !/^https?:/.test(url ?? "")) return;
     await requireSite(url!);
-    await chrome.scripting.executeScript({ target: { tabId: id }, files: ["record.js"] });
+    await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files: ["record.js"] });
   } catch { /* the user did not allow this site, or left the page */ }
 }
 
 // ---------- commands ----------
 
+type Answer = { ok: true; result: unknown } | { ok: false; code: string; error: string };
+interface Look { url: string; text: string; items: { ref: number }[]; hiddenItems: number; dialog?: string; size: number; tables?: unknown[] }
+
+// A page can hold frames, which are pages of their own. An element's number says which frame it is in: 20003 is the
+// third element of frame 2 in this list, and numbers below 10000 are the page itself.
+const FRAME = 10_000, FRAMES_KEY = "frames";
+
 async function inPage(command: Command): Promise<unknown> {
   const tab = await requireTab();
   await waitForLoad(tab.id);
   await requireSite((await chrome.tabs.get(tab.id)).url ?? "");
-  const target = { tabId: tab.id };
-  await chrome.scripting.executeScript({ target, files: ["page.js"] });
+  // Frames from sites the user has not allowed are left out by the browser.
+  await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["page.js"] });
+
+  if ("ref" in command) {
+    const frames = ((await chrome.storage.session.get(FRAMES_KEY))[FRAMES_KEY] as number[] | undefined) ?? [];
+    const frameId = command.ref < FRAME ? 0 : frames[Math.floor(command.ref / FRAME) - 1];
+    if (frameId === undefined) throw new CommandError("stale", `Element ${command.ref} is no longer on the page.`);
+    const [one] = await ask(tab.id, { ...command, ref: command.ref % FRAME }, [frameId]);
+    return unpack(one?.answer);
+  }
+  const everywhere = command.name === "snapshot" || command.name === "read" || command.name === "read_table" || command.name === "locate";
+  const answers = await ask(tab.id, command, everywhere ? undefined : [0]);
+  const main = answers.find((a) => a.frameId === 0)?.answer;
+  if (!everywhere) return unpack(main);
+
+  const inner = answers.filter((a) => a.frameId !== 0 && a.answer?.ok);
+  if (command.name === "locate") {
+    if (main?.ok) return main.result;
+    if (!inner.length) return unpack(main);
+    await chrome.storage.session.set({ [FRAMES_KEY]: [inner[0]!.frameId] });
+    const found = (inner[0]!.answer as { result: { ref: number } }).result;
+    return { ...found, ref: found.ref + FRAME };
+  }
+  const page = unpack(main) as Look;
+  if (command.name === "read_table") return { tables: [page, ...inner.map((a) => (a.answer as { result: Look }).result)].flatMap((l) => l.tables ?? []) };
+  const parts = inner.map((a) => ({ frameId: a.frameId, look: (a.answer as { result: Look }).result }));
+  if (command.name === "read") return { ...page, text: [page.text, ...parts.map((p) => p.look.text).filter((t) => t.trim().length > 20)].join("\n\n") };
+  // Tiny frames only count visitors.
+  const useful = parts.filter((p) => p.look.size > 2500 && (p.look.items.length > 0 || p.look.text)).slice(0, 5);
+  await chrome.storage.session.set({ [FRAMES_KEY]: useful.map((p) => p.frameId) });
+  useful.forEach(({ look }, i) => {
+    page.items.push(...look.items.slice(0, 40).map((item) => ({ ...item, ref: item.ref + (i + 1) * FRAME })));
+    if (look.text) page.text += ` [In a frame:] ${look.text.slice(0, 1000)}`;
+    page.dialog ??= look.dialog;
+  });
+  return page;
+}
+
+async function ask(tabId: number, command: Command, frameIds?: number[]): Promise<{ frameId: number; answer?: Answer }[]> {
   // A message box from the page stops everything in it until somebody answers. The answer is the user's to give.
-  const box = setTimeout(() => port?.postMessage({ type: "notice", text: "The page is waiting. If it shows a message box, please answer it in the browser." }), 5000);
-  const [frame] = await chrome.scripting.executeScript({
-    target,
-    args: [command],
-    func: (c: unknown) => (globalThis as unknown as { __clickloom: (c: unknown) => unknown }).__clickloom(c),
-  }).finally(() => clearTimeout(box));
-  const out = frame?.result as { ok: true; result: unknown } | { ok: false; code: string; error: string } | undefined;
+  const box = setTimeout(() => port?.postMessage({ type: "notice", text: "The page is waiting. If it shows a message box, please answer it in the browser." }), 7000);
+  try {
+    const frames = await chrome.scripting.executeScript({
+      target: frameIds ? { tabId, frameIds } : { tabId, allFrames: true },
+      args: [command],
+      func: (c: unknown) => (globalThis as unknown as { __clickloom?: (c: unknown) => unknown }).__clickloom?.(c),
+    });
+    return frames.map((f) => ({ frameId: f.frameId, answer: (f.result ?? undefined) as Answer | undefined }));
+  } finally { clearTimeout(box); }
+}
+
+function unpack(out: Answer | undefined): unknown {
   if (!out) throw new CommandError("failed", "The page gave no answer.");
   if (!out.ok) throw new CommandError(out.code, out.error);
   return out.result;
@@ -224,6 +275,12 @@ function endPopups(): void {
   void chrome.contentSettings.automaticDownloads.clear({});
 }
 
+async function settle(tabId: number, ref: number, patience: number): Promise<void> {
+  const frames = ((await chrome.storage.session.get(FRAMES_KEY))[FRAMES_KEY] as number[] | undefined) ?? [];
+  const frameId = ref < FRAME ? 0 : frames[Math.floor(ref / FRAME) - 1] ?? 0;
+  await ask(tabId, { name: "settle", patience }, [frameId]).catch(() => {});
+}
+
 /** Runs something that may load a new page, and waits for that page. */
 async function thenSettle(command: Command & { ref: number }): Promise<unknown> {
   const { id, url } = await requireTab();
@@ -232,9 +289,12 @@ async function thenSettle(command: Command & { ref: number }): Promise<unknown> 
   const result = await inPage({ name: "target", ref: command.ref });
   try { await inPage(command); }
   catch (e) { if (e instanceof CommandError || await chrome.tabs.get(id).then(() => true, () => false)) throw e; }
-  await sleep(400);
+  await sleep(200);
   const now = await workTab();
-  if (now?.id !== undefined) await waitForLoad(now.id);
+  if (now?.id === undefined) return result;
+  await waitForLoad(now.id);
+  // The page may still be fetching what the click asked for. If it was replaced, there is nothing to wait for.
+  if (now.id === id) await settle(id, command.ref, 2500);
   return result;
 }
 
@@ -271,10 +331,16 @@ async function run(c: Command): Promise<unknown> {
     case "wait_event": return waitFor(c.kind);
     case "record_start": return startRecording();
     case "record_stop": return stopRecording();
+    case "type":
+    case "select": {
+      const result = await inPage(c);
+      const tab = await workTab();
+      if (tab?.id !== undefined) await settle(tab.id, c.ref, 300); // suggestions may appear while typing
+      return result;
+    }
     case "locate":
     case "snapshot":
-    case "type":
-    case "select":
+    case "find":
     case "scroll":
     case "read":
     case "read_table":

@@ -10,6 +10,8 @@ foreach ($b in @(@("Google\Chrome", "chrome"), @("Mozilla", "firefox"))) {
 }
 $check = Start-Process "$dir\Clickloom.exe" "--check-windows `"$PWD\out`"" -PassThru -Wait
 Check "every window of the app opens" ($check.ExitCode -eq 0)
+"     exit code $($check.ExitCode), pictures: $((Get-ChildItem out\window-*.png).Name -join ', ')"
+Get-WinEvent -FilterHashtable @{ LogName = "Application"; ProviderName = ".NET Runtime" } -MaxEvents 2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
 if (Test-Path out\window-error.txt) { Get-Content out\window-error.txt }
 $app = Start-Process "$dir\Clickloom.exe" -PassThru
 Start-Sleep 15

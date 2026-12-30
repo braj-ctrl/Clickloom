@@ -47,7 +47,7 @@ dotnet build src/Clickloom.Bridge && dotnet build src/Clickloom.Cli
 node tests/e2e.mjs
 ```
 
-`CHROME` sets the path of Chrome for Testing or Chromium; the normal Chrome no longer loads extensions from the command line. `tests/bench.mjs` gives a real AI model 20 short and 5 long tasks.
+`CHROME` sets the path of Chrome for Testing or Chromium; the normal Chrome no longer loads extensions from the command line. `tests/bench.mjs` gives a real AI model 20 short, 5 long and 9 hard tasks.
 
 ## Licence
 

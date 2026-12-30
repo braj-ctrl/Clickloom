@@ -7,11 +7,13 @@ export type Command =
   | { name: "submit"; ref: number }
   | { name: "select"; ref: number; option: string }
   | { name: "scroll"; direction: "up" | "down" }
+  | { name: "find"; text: string }
   | { name: "back" }
   | { name: "read" }
   | { name: "read_table" }
   | { name: "locate"; target: Target }
   | { name: "target"; ref: number }
+  | { name: "settle"; patience: number }
   | { name: "close_tab" }
   | { name: "wait_event"; kind: BrowserEvent["kind"] }
   | { name: "record_start" }
@@ -21,7 +23,9 @@ export type Command =
 export interface BrowserEvent { kind: "tab" | "popup" | "closed" | "download" | "downloaded" | "download_failed"; url: string; title: string }
 
 /** Several ways to find one element again. */
-export interface Target { role: string; name: string; id: string; field: string; path: string }
+export interface Target { role: string; name: string; id: string; field: string; path: string;
+  /** The address path of the frame it is in. Empty for the page itself. */
+  frame?: string }
 /** One thing the user did while recording. A password is never included. */
 export interface Recorded { action: "open" | "click" | "type" | "select" | "submit"; target?: Target; text: string; secret: boolean; risky: boolean }
 

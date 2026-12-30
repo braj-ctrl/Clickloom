@@ -18,12 +18,16 @@ public partial class App : Application
         if (!first) { MessageBox.Show("Clickloom is already open.", "Clickloom"); Shutdown(); return; }
         DispatcherUnhandledException += (_, x) => { MessageBox.Show(x.Exception.Message, "Clickloom", MessageBoxButton.OK, MessageBoxImage.Error); x.Handled = true; };
         base.OnStartup(e);
+        new MainWindow().Show();
     }
 
     /// <summary>For automatic tests: opens every window with example content, saves a picture of each, and ends.</summary>
     async void CheckWindows(string folder)
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        DispatcherUnhandledException += (_, x) => { x.Handled = true; Fail(x.Exception); };
+        AppDomain.CurrentDomain.UnhandledException += (_, x) => Fail((Exception)x.ExceptionObject);
+        void Fail(Exception x) { File.AppendAllText(Path.Combine(folder, "window-error.txt"), x + "\n"); Shutdown(1); }
         try
         {
             await using var hub = new BrowserHub("clickloom-check");
@@ -54,6 +58,6 @@ public partial class App : Application
             }
             Shutdown(0);
         }
-        catch (Exception x) { File.WriteAllText(Path.Combine(folder, "window-error.txt"), x.ToString()); Shutdown(1); }
+        catch (Exception x) { Fail(x); }
     }
 }

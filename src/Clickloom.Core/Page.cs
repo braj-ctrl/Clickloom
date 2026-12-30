@@ -39,7 +39,7 @@ static class Page
                 if (i["options"] is JsonArray o) s.Append(" options: " + Safe(string.Join(" | ", o.Select(x => (string?)x))));
                 s.Append('\n');
             }
-            if ((int?)page["hiddenItems"] is > 0 and var more) s.Append($"({more} more elements are not listed)\n");
+            if ((int?)page["hiddenItems"] is > 0 and var more) s.Append($"({more} more elements are not listed. Scroll, or use find.)\n");
             s.Append($"\nStart of the page text:\n{Safe((string?)page["text"])}\n");
         }
         return s.Append("</page>").ToString();
