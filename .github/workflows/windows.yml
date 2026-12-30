@@ -37,7 +37,7 @@ jobs:
           name: Clickloom-Setup
           path: |
             out/Clickloom-Setup.exe
-            out/screen.png
+            out/*.png
   browsers:
     runs-on: windows-latest
     timeout-minutes: 20

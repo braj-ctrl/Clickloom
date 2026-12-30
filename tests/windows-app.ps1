@@ -8,6 +8,9 @@ foreach ($b in @(@("Google\Chrome", "chrome"), @("Mozilla", "firefox"))) {
   $manifest = (Get-ItemProperty "HKCU:\Software\$($b[0])\NativeMessagingHosts\org.clickloom.bridge" -ErrorAction SilentlyContinue).'(default)'
   Check "$($b[1]) can find the bridge" ($manifest -and (Test-Path $manifest) -and (Test-Path (Join-Path (Split-Path $manifest) (Get-Content $manifest | ConvertFrom-Json).path)))
 }
+$check = Start-Process "$dir\Clickloom.exe" "--check-windows `"$PWD\out`"" -PassThru -Wait
+Check "every window of the app opens" ($check.ExitCode -eq 0)
+if (Test-Path out\window-error.txt) { Get-Content out\window-error.txt }
 $app = Start-Process "$dir\Clickloom.exe" -PassThru
 Start-Sleep 15
 $app.Refresh()

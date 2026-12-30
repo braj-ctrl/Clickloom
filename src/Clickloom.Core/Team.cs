@@ -17,6 +17,8 @@ public sealed class JobStep
     /// <summary>What the checker said about the last attempt.</summary>
     public string Advice { get; set; } = "";
     public List<string> History { get; init; } = [];
+    /// <summary>The actions that worked. A finished job can be saved from these, to run again without the AI.</summary>
+    public List<FlowStep> Flow { get; init; } = [];
 }
 
 /// <summary>Everything the four agents know about one job. It is saved after every action, so a stopped job can go on later.</summary>
@@ -26,6 +28,8 @@ public sealed class Job
     public List<JobStep> Steps { get; set; } = [];
     /// <summary>What was asked and answered earlier in the same chat.</summary>
     public string Earlier { get; init; } = "";
+    /// <summary>What was learned from similar tasks.</summary>
+    public List<string> Skills { get; init; } = [];
     public List<string> Messages { get; init; } = [];
     /// <summary>What the user wrote while the job was running.</summary>
     public List<string> Notes { get; init; } = [];
@@ -48,7 +52,7 @@ public sealed class TeamOptions
 /// The planner splits the goal into steps. The browser agent does one step at a time. The checker compares its report with
 /// what really happened, and sends a bad result back to the browser agent first and to the planner after that. The judge looks at the whole goal at the end, and sends the job back to the planner if it is not met.
 /// </summary>
-public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch search, Func<string, Task<bool>> approve, Action<string, string> say, Action<Job> save, TeamOptions? options = null)
+public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch search, AskUser user, Action<string, string> say, Action<Job> save, TeamOptions? options = null)
 {
     const string Planner = "Planner", Worker = "Browser agent", Checker = "Checker", Judge = "Judge";
     /// <summary>The name used for lines that only say what is happening.</summary>
@@ -118,8 +122,8 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
 
     static readonly JsonObject JudgeSchema = Object(new() { ["goal_met"] = Type("boolean"), ["accepted"] = Type("boolean"), ["message"] = Type("string") });
 
-    static JsonObject Type(string t) => new() { ["type"] = t };
-    static JsonObject Object(JsonObject p) => new()
+    internal static JsonObject Type(string t) => new() { ["type"] = t };
+    internal static JsonObject Object(JsonObject p) => new()
     {
         ["type"] = "object", ["properties"] = p, ["required"] = new JsonArray([.. p.Select(x => JsonValue.Create(x.Key))]), ["additionalProperties"] = false,
     };
@@ -182,14 +186,15 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
         say(Info, $"Step: {step.Text}");
         while (step.Attempts < _options.TriesPerStep)
         {
-            var agent = new Agent(_model, hub, browser, search, async what =>
+            var agent = new Agent(_model, hub, browser, search, user with { Allow = async what =>
             {
-                if (!await approve(what)) return false;
+                if (!await user.Allow(what)) return false;
                 job.Allowed.Add(what.ReplaceLineEndings(" "));
                 return true;
-            }, t => say(Info, t), _options.Agent)
+            } }, t => say(Info, t), _options.Agent)
             {
                 History = step.History,
+                Worked = step.Flow.Add,
                 Changed = () => save(job),
                 Interrupt = () => !Inbox.IsEmpty,
             };
@@ -242,6 +247,7 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
     {
         var s = new StringBuilder(job.Earlier == "" ? "" : $"Earlier in this chat:\n{Page.Safe(Page.Cut(job.Earlier, 3000))}\n\n").Append($"Goal: {job.Goal}\n");
         Notes(s, job);
+        if (job.Skills.Count > 0) s.Append("\nLearned from similar tasks, and checked by the user. Use it where it fits, and put the useful parts into your steps:\n" + string.Join("\n", job.Skills) + "\n");
         s.Append("\nSteps so far:\n");
         if (job.Steps.Count == 0) s.Append("(none yet)\n");
         foreach (var x in job.Steps) s.Append($"- [{x.State}] {x.Text}\n").Append(x.Report == "" ? "" : $"  Report: {Page.Safe(Page.Cut(x.Report, 1000))}\n").Append(x.State == StepState.Failed && x.Advice != "" ? $"  Problem: {Page.Safe(x.Advice)}\n" : "");
@@ -292,7 +298,7 @@ public sealed class Team(IModel model, BrowserHub hub, string browser, ISearch s
     }
 
     static bool? Flag(JsonNode? n) => n is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
-    static string Text(JsonNode? n) => n?.GetValueKind() == JsonValueKind.String ? ((string)n!).Trim() : "";
+    internal static string Text(JsonNode? n) => n?.GetValueKind() == JsonValueKind.String ? ((string)n!).Trim() : "";
 }
 
 /// <summary>Waits and tries again when the AI service is busy or away for a moment, so a long job does not stop for it.</summary>

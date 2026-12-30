@@ -2,6 +2,7 @@ import { CHAT_KEY, ChatAction, ChatState } from "./types";
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const [lines, status, ask, askText, input] = [el("lines"), el("status"), el("ask"), el("ask-text"), el<HTMLTextAreaElement>("input")];
+const secret = el<HTMLInputElement>("secret");
 const button = { send: el<HTMLButtonElement>("send"), stop: el<HTMLButtonElement>("stop"), cont: el<HTMLButtonElement>("continue"), fresh: el<HTMLButtonElement>("new"), yes: el<HTMLButtonElement>("yes"), no: el<HTMLButtonElement>("no") };
 
 let chat: ChatState | undefined;
@@ -30,7 +31,14 @@ function draw(): void {
   }
   el("more").hidden = !chat?.more;
   el("empty").hidden = now.length > 0;
-  if (chat?.ask && ask.hidden) { ask.hidden = false; button.no.focus(); }
+  if (chat?.ask && ask.hidden) {
+    ask.hidden = false;
+    secret.value = "";
+    secret.hidden = !chat.ask.secret;
+    el("ask-title").textContent = chat.ask.secret ? "Password needed" : "Allow this?";
+    button.yes.textContent = chat.ask.secret ? "Fill in" : "Allow";
+    (chat.ask.secret ? secret : button.no).focus();
+  }
   if (!chat?.ask || !connected) ask.hidden = true;
   askText.textContent = chat?.ask?.text ?? "";
   input.disabled = button.send.disabled = !connected;
@@ -50,7 +58,7 @@ input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposin
 button.stop.onclick = () => tell({ do: "stop" });
 button.cont.onclick = () => tell({ do: "continue" });
 button.fresh.onclick = () => tell({ do: "new" });
-const answer = (yes: boolean) => { if (chat?.ask) tell({ do: yes ? "yes" : "no", text: chat.ask.id }); };
+const answer = (yes: boolean) => { if (chat?.ask) tell({ do: yes ? "yes" : "no", text: chat.ask.id, ...(yes && chat.ask.secret && { secret: secret.value }) }); secret.value = ""; };
 button.yes.onclick = () => answer(true);
 button.no.onclick = () => answer(false);
 

@@ -1,5 +1,6 @@
 /** Runs inside the web page, in the extension's own isolated world. */
 import type { Command } from "./types";
+import { all, clean, isSecret, locate, nameOf, risky, roleOf, targetOf, visible } from "./dom";
 
 interface Item {
   ref: number; role: string; name: string;
@@ -13,63 +14,9 @@ interface Item {
   if (g.__clickloom) return;
 
   const MAX_ITEMS = 120, MAX_TEXT = 3000, MAX_READ = 20_000;
-  const SELECTOR = "a[href],button,input,select,textarea,summary,[contenteditable=''],[contenteditable=true],[onclick]," +
-    ["button", "link", "checkbox", "radio", "tab", "menuitem", "combobox", "option", "switch", "textbox", "searchbox"].map((r) => `[role=${r}]`).join();
-  const RISKY = /\b(pay|buy|purchase|order|checkout|check out|send|submit|post|publish|delete|remove|erase|transfer|confirm|subscribe|unsubscribe|book|reserve|donate|sign up|register|cancel|apply|accept|agree)\b/i;
-
   let refs = new Map<number, Element>();
 
   class PageError extends Error { constructor(public code: string, m: string) { super(m); } }
-
-  const clean = (s: string | null | undefined, max = 100) => {
-    const t = (s ?? "").replace(/\s+/g, " ").trim();
-    return t.length > max ? t.slice(0, max - 1) + "…" : t;
-  };
-
-  function* all(root: Document | ShadowRoot): Generator<Element> {
-    for (const el of root.querySelectorAll("*")) {
-      if (el.matches(SELECTOR)) yield el;
-      if (el.shadowRoot) yield* all(el.shadowRoot);
-    }
-  }
-
-  function visible(el: Element): boolean {
-    const r = el.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) return false;
-    return el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true } as CheckVisibilityOptions) ?? true;
-  }
-
-  function nameOf(el: Element): string {
-    const labelledBy = el.getAttribute("aria-labelledby")?.split(/\s+/)
-      .map((id) => (el.getRootNode() as Document).getElementById?.(id)?.textContent ?? "").join(" ");
-    const labels = (el as HTMLInputElement).labels;
-    const label = labels?.length ? [...labels].map((l) => l.innerText).join(" ") : "";
-    const button = el instanceof HTMLInputElement && /^(submit|button|reset)$/.test(el.type) ? el.value || el.type : "";
-    const inner = el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement ? "" : (el as HTMLElement).innerText;
-    return clean(el.getAttribute("aria-label")) || clean(labelledBy) || clean(label) || clean(button) || clean(inner) ||
-      clean(el.getAttribute("placeholder")) || clean(el.querySelector("img[alt]")?.getAttribute("alt")) ||
-      clean(el.getAttribute("title")) || clean(el.getAttribute("name")) || "(no name)";
-  }
-
-  function roleOf(el: Element): string {
-    const role = el.getAttribute("role");
-    if (role) return role;
-    if (el instanceof HTMLAnchorElement) return "link";
-    if (el instanceof HTMLSelectElement) return "select";
-    if (el instanceof HTMLTextAreaElement) return "textbox";
-    if (el instanceof HTMLInputElement) {
-      if (/^(submit|button|reset|image)$/.test(el.type)) return "button";
-      return el.type === "text" ? "textbox" : el.type;
-    }
-    return (el as HTMLElement).isContentEditable ? "textbox" : "button";
-  }
-
-  function risky(el: Element, name: string): boolean {
-    const form = (el as HTMLButtonElement).form;
-    const submits = form && (el as HTMLButtonElement).type === "submit";
-    return Boolean(submits && form.method === "post") || (!(el instanceof HTMLInputElement && !/^(submit|button|image)$/.test(el.type)) &&
-      !(el instanceof HTMLSelectElement) && !(el instanceof HTMLTextAreaElement) && RISKY.test(name));
-  }
 
   function snapshot() {
     refs = new Map();
@@ -97,7 +44,9 @@ interface Item {
       refs.set(ref, el);
       items.push(item);
     }
-    return { url: location.href, title: clean(document.title), text: clean(document.body?.innerText, MAX_TEXT), items, hiddenItems: total - items.length };
+    const open = [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]")].filter(visible).at(-1);
+    const dialog = open && (clean(open.getAttribute("aria-label")) || clean((open as HTMLElement).innerText, 300) || "(no text)");
+    return { url: location.href, title: clean(document.title), text: clean(document.body?.innerText, MAX_TEXT), dialog, items, hiddenItems: total - items.length };
   }
 
   function find(ref: number): HTMLElement {
@@ -106,6 +55,16 @@ interface Item {
     if ((el as HTMLButtonElement).disabled) throw new PageError("disabled", `Element ${ref} is disabled.`);
     el.scrollIntoView({ block: "center", behavior: "instant" });
     return el as HTMLElement;
+  }
+
+  /** Finds a saved element again, and gives it a number that the other commands take. */
+  function locateRef(c: Command & { name: "locate" }) {
+    const found = locate(c.target);
+    if (!found) throw new PageError("not_found", `"${c.target.name}" is not on the page.`);
+    const ref = Math.max(1000, ...refs.keys()) + 1;
+    refs.set(ref, found.el);
+    const name = nameOf(found.el);
+    return { ref, by: found.by, name, risky: risky(found.el, name) };
   }
 
   function click(ref: number) {
@@ -124,8 +83,11 @@ interface Item {
     return {};
   }
 
-  function type(ref: number, text: string) {
+  function type(ref: number, text: string, secret?: boolean) {
     const el = find(ref);
+    // The AI never fills in a password. The app asks the user for it and then says so here.
+    if (isSecret(el) && !secret) throw new PageError("secret", "Only the user can fill in a password.");
+    if (secret && !isSecret(el)) throw new PageError("not_secret", "This is not a password field, so the password was not typed.");
     el.focus();
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el instanceof HTMLInputElement && /^(checkbox|radio|file|submit|button|reset|image)$/.test(el.type))
@@ -168,13 +130,22 @@ interface Item {
     return { tables: tables.map((t) => [...t.rows].slice(0, 500).map((r) => [...r.cells].map((c) => clean(c.innerText, 200)))) };
   }
 
+  /** Describes the element before the step, because the step may change or remove it. */
+  function act(ref: number, step: () => unknown) {
+    const target = targetOf(find(ref));
+    step();
+    return { target };
+  }
+
   function run(c: Command): unknown {
     switch (c.name) {
       case "snapshot": return snapshot();
+      case "target": return { target: targetOf(find(c.ref)) };
       case "click": return click(c.ref);
-      case "type": return type(c.ref, c.text);
+      case "type": return act(c.ref, () => type(c.ref, c.text, c.secret));
+      case "locate": return locateRef(c);
       case "submit": return submit(c.ref);
-      case "select": return select(c.ref, c.option);
+      case "select": return act(c.ref, () => select(c.ref, c.option));
       case "scroll": scrollBy({ top: (c.direction === "up" ? -0.8 : 0.8) * innerHeight, behavior: "instant" }); return {};
       case "read": return { url: location.href, title: document.title, text: (document.body?.innerText ?? "").slice(0, MAX_READ) };
       case "read_table": return readTable();

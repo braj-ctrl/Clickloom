@@ -19,6 +19,9 @@ public partial class MainWindow : Window
     readonly BrowserHub _hub = new();
     readonly Bonsai _bonsai;
     readonly ChatSession _chat;
+    readonly Stores _stores;
+    List<FlowStep>? _recording;
+    CancellationTokenSource? _learning;
     readonly ObservableCollection<ChatLine> _lines = [];
     LocalServer? _searx, _llama;
     string? _llamaSize;
@@ -36,9 +39,9 @@ public partial class MainWindow : Window
         InitializeComponent();
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Clickloom/0.1");
         _bonsai = new Bonsai(Settings.DataDir, _http);
-        var store = new TaskStore(Path.Combine(Settings.DataDir, "tasks"),
+        _stores = Stores.In(Settings.DataDir,
             d => ProtectedData.Protect(d, null, DataProtectionScope.CurrentUser), d => ProtectedData.Unprotect(d, null, DataProtectionScope.CurrentUser));
-        _chat = new ChatSession(_hub, store, GetModel, GetSearch) { Browser = _settings.Browser };
+        _chat = new ChatSession(_hub, _stores, GetModel, GetSearch) { Browser = _settings.Browser };
         Lines.ItemsSource = _lines;
         BrowserBox.ItemsSource = new[] { "chrome", "firefox" };
         BrowserBox.SelectedItem = _settings.Browser;
@@ -48,9 +51,12 @@ public partial class MainWindow : Window
         ModelBox.SelectionChanged += (_, _) => { _settings.Model = (string)ModelBox.SelectedItem; _settings.Save(); ShowStatus(); };
         _hub.Changed += () => Dispatcher.BeginInvoke(ShowStatus);
         _chat.Changed += () => { if (Interlocked.Exchange(ref _pending, 1) == 0) Dispatcher.BeginInvoke(() => { _pending = 0; Draw(); }); };
+        _hub.Recorded += s => Dispatcher.BeginInvoke(() => { _recording?.Add(Recording.Step(s)); DrawSaved(); });
+        _hub.Caused += k => Dispatcher.BeginInvoke(() => { if (_recording is { } r) Recording.Caused(r, k); });
         _hub.Start();
         ShowStatus();
         Draw();
+        LoadSaved();
         Input.Focus();
         Closing += (_, _) => { _chat.Stop(); _searx?.Dispose(); _llama?.Dispose(); };
     }
@@ -83,17 +89,27 @@ public partial class MainWindow : Window
 
         if (now.Ask is { } q)
         {
-            AskText.Text = q.Text;
-            if (AskBar.Visibility != Visibility.Visible) { AskBar.Visibility = Visibility.Visible; DenyButton.Focus(); }
-            AskBar.Tag = q.Id;
+            if (!q.Id.Equals(AskBar.Tag) || AskBar.Visibility != Visibility.Visible)
+            {
+                AskBar.Tag = q.Id;
+                AskText.Text = q.Text;
+                AskTitle.Text = q.Secret ? "Password needed. The AI does not see it." : "Allow this?";
+                AllowButton.Content = q.Secret ? "Fill in" : "Allow";
+                Secret.Clear();
+                Secret.Visibility = q.Secret ? Visibility.Visible : Visibility.Collapsed;
+                AskBar.Visibility = Visibility.Visible;
+                (q.Secret ? Secret : (Control)DenyButton).Focus();
+            }
         }
-        else AskBar.Visibility = Visibility.Collapsed;
+        else { AskBar.Visibility = Visibility.Collapsed; Secret.Clear(); }
 
-        Input.IsEnabled = SendButton.IsEnabled = here;
+        Input.IsEnabled = SendButton.IsEnabled = here && _recording is null;
         NewButton.IsEnabled = !now.Running;
         StopButton.IsEnabled = now.Running;
         ContinueButton.Visibility = v.CanContinue && !now.Running ? Visibility.Visible : Visibility.Collapsed;
         AgainButton.IsEnabled = v.Id != "" && !now.Running;
+        SaveStepsButton.IsEnabled = LearnButton.IsEnabled = v.CanSave && _learning is null;
+        DrawSaved();
         DeleteButton.IsEnabled = v.Id != "" && !(now.Running && here);
         if (now.Running != _awake) SetThreadExecutionState((_awake = now.Running) ? Continuous | SystemRequired : Continuous);
     }
@@ -113,11 +129,12 @@ public partial class MainWindow : Window
     void Stop(object sender, RoutedEventArgs e) => _chat.Stop();
     void Continue(object sender, RoutedEventArgs e) => _chat.Continue();
     void NewChat(object sender, RoutedEventArgs e) { _chat.New(); Input.Focus(); }
-    void Allow(object sender, RoutedEventArgs e) => _chat.Answer((string)AskBar.Tag, true);
+    void Allow(object sender, RoutedEventArgs e) => _chat.Answer((string)AskBar.Tag, true, Secret.Password);
     void Deny(object sender, RoutedEventArgs e) => _chat.Answer((string)AskBar.Tag, false);
 
     void PickTask(object sender, SelectionChangedEventArgs e)
     {
+        e.Handled = true;
         if (_drawing || Tasks.SelectedItem is not Entry t) return;
         _shown = t.Id;
         if (_chat.View().Running) Draw(); else _chat.Open(t.Id);
@@ -134,10 +151,102 @@ public partial class MainWindow : Window
     void Delete(object sender, RoutedEventArgs e)
     {
         if (Tasks.SelectedItem is not Entry t) return;
-        if (MessageBox.Show(this, $"Delete this task and its chat? This cannot be undone.\n\n{t.Goal}", "Clickloom", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!Sure("task and its chat", t.Goal)) return;
         _shown = null;
         _chat.Delete(t.Id);
     }
+
+    // ---------- saved tasks, recording and skills ----------
+
+    List<Flow> _flows = [];
+    List<Skill> _skills = [];
+
+    void LoadSaved(string? select = null)
+    {
+        (_flows, _skills) = (_stores.Flows.Load(), _stores.Skills.Load());
+        Flows.ItemsSource = _flows.Select(f => new Entry(f.Id, f.Name, $"{f.Steps.Count} steps · {f.Created:d}")).ToList();
+        SkillList.ItemsSource = _skills.Select(k => new Entry(k.Id, k.Name, k.When)).ToList();
+        foreach (var list in new[] { Flows, SkillList }) list.SelectedItem = list.Items.Cast<Entry>().FirstOrDefault(x => x.Id == select);
+        DrawSaved();
+    }
+
+    void DrawSaved()
+    {
+        var busy = _chat.View().Running || _recording is not null;
+        PlayButton.IsEnabled = Flows.SelectedItem is not null && !busy;
+        EditFlowButton.IsEnabled = DeleteFlowButton.IsEnabled = Flows.SelectedItem is not null && _recording is null;
+        EditSkillButton.IsEnabled = DeleteSkillButton.IsEnabled = SkillList.SelectedItem is not null;
+        RecordButton.IsEnabled = _recording is not null || !busy;
+        RecordButton.Content = _recording is null ? "Record a task" : $"Stop recording ({_recording.Count} steps)";
+    }
+
+    Flow? PickedFlow => Flows.SelectedItem is Entry e ? _flows.FirstOrDefault(f => f.Id == e.Id) : null;
+    Skill? PickedSkill => SkillList.SelectedItem is Entry e ? _skills.FirstOrDefault(k => k.Id == e.Id) : null;
+
+    void PickSaved(object sender, SelectionChangedEventArgs e) { e.Handled = true; DrawSaved(); }
+    void Play(object sender, RoutedEventArgs e) { if (PickedFlow is { } f) _chat.Play(f); }
+    void EditFlow(object sender, RoutedEventArgs e) { if (PickedFlow is { } f) Edit(f); }
+
+    void Edit(Flow flow)
+    {
+        var w = new FlowWindow(flow, _hub, _settings.Browser, () => !_chat.View().Running) { Owner = this };
+        if (w.ShowDialog() != true) return;
+        _stores.Flows.Save(w.Result);
+        Tabs.SelectedIndex = 1;
+        LoadSaved(w.Result.Id);
+    }
+
+    void SaveSteps(object sender, RoutedEventArgs e) { if (_shown is not null && _chat.ToFlow(_shown) is { } f) Edit(f); }
+
+    async void Record(object sender, RoutedEventArgs e)
+    {
+        RecordButton.IsEnabled = false;
+        try
+        {
+            if (_recording is null)
+            {
+                _recording = [];
+                try { await _hub.Send(_settings.Browser, new { name = "record_start" }); }
+                catch { _recording = null; throw; }
+                return;
+            }
+            try { await _hub.Send(_settings.Browser, new { name = "record_stop" }); }
+            finally
+            {
+                var steps = _recording;
+                _recording = null;
+                if (steps.Count > 0) Edit(new Flow { Name = $"Recorded {DateTime.Now:g}", Steps = Clickloom.Core.Flow.Tidy(steps) });
+            }
+        }
+        catch (BrowserException x) { MessageBox.Show(this, x.Message, "Clickloom"); }
+        finally { DrawSaved(); }
+    }
+
+    async void Learn(object sender, RoutedEventArgs e)
+    {
+        if (_shown is not { } id || _learning is not null) return;
+        _learning = new();
+        LearnButton.Content = "Writing…";
+        Draw();
+        try { if (await _chat.ToSkill(id, _learning.Token) is { } draft) Edit(draft); }
+        catch (Exception x) when (x is ModelException or HttpRequestException or IOException or InvalidOperationException or TimeoutException) { MessageBox.Show(this, x.Message, "Clickloom"); }
+        finally { _learning = null; LearnButton.Content = "Learn a skill…"; Draw(); }
+    }
+
+    void EditSkill(object sender, RoutedEventArgs e) { if (PickedSkill is { } k) Edit(k); }
+
+    void Edit(Skill skill)
+    {
+        var w = new SkillWindow(skill) { Owner = this };
+        if (w.ShowDialog() != true) return;
+        _stores.Skills.Save(w.Result);
+        Tabs.SelectedIndex = 2;
+        LoadSaved(w.Result.Id);
+    }
+
+    bool Sure(string what, string name) => MessageBox.Show(this, $"Delete this {what}? This cannot be undone.\n\n{name}", "Clickloom", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    void DeleteFlow(object sender, RoutedEventArgs e) { if (PickedFlow is { } f && Sure("saved task", f.Name)) { _stores.Flows.Delete(f.Id); LoadSaved(); } }
+    void DeleteSkill(object sender, RoutedEventArgs e) { if (PickedSkill is { } k && Sure("skill", k.Name)) { _stores.Skills.Delete(k.Id); LoadSaved(); } }
 
     // Both run on another thread, because a task can also be started from the browser.
     async Task<IModel?> GetModel(ChatSession chat, CancellationToken ct)

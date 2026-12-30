@@ -13,7 +13,7 @@ for (const browser of ["chrome", "firefox"]) {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   await build({
-    entryPoints: ["background", "page", "allow", "chat"].map((n) => `src/${n}.ts`),
+    entryPoints: ["background", "page", "record", "allow", "chat"].map((n) => `src/${n}.ts`),
     outdir: out, bundle: true, format: "iife", target: ["chrome120", "firefox140"], define: { __BROWSER__: JSON.stringify(browser) },
   });
   await cp("static", out, { recursive: true });
@@ -22,7 +22,7 @@ for (const browser of ["chrome", "firefox"]) {
     name: "Clickloom",
     version,
     description: "Lets the Clickloom app on your PC click, type and read on the sites you allow.",
-    permissions: ["nativeMessaging", "scripting", "storage", "tabs", "alarms", ...(browser === "chrome" ? ["sidePanel"] : [])],
+    permissions: ["nativeMessaging", "scripting", "storage", "tabs", "alarms", "webNavigation", "downloads", ...(browser === "chrome" ? ["sidePanel", "contentSettings"] : [])],
     optional_host_permissions: ["https://*/*", "http://*/*"],
     ...(test && { host_permissions: ["http://127.0.0.1/*"] }),
     action: { default_title: "Open the Clickloom chat" },

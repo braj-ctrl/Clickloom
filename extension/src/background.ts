@@ -1,10 +1,10 @@
-import { CHAT_KEY, ChatAction, ChatState, Command, CommandError, HOST_NAME, PENDING_KEY, Reply, Request } from "./types";
+import { BrowserEvent, CHAT_KEY, ChatAction, ChatState, Command, CommandError, HOST_NAME, PENDING_KEY, Recorded, RECORD_KEY, Reply, Request } from "./types";
 
 declare const __BROWSER__: "chrome" | "firefox";
 
 const LOAD_TIMEOUT = 30_000;
 const PERMISSION_TIMEOUT = 120_000;
-const TAB_KEY = "workTab";
+const TABS_KEY = "workTabs";
 
 let port: chrome.runtime.Port | undefined;
 let queue: Promise<unknown> = Promise.resolve();
@@ -41,7 +41,11 @@ async function setStatus(connected: boolean): Promise<void> {
 async function answer(p: chrome.runtime.Port, request: Request): Promise<void> {
   let reply: Reply;
   try {
-    reply = { type: "result", id: request.id, ok: true, result: await run(request.command) };
+    lastCommand = Date.now();
+    const result = await run(request.command) as object;
+    const news = events;
+    events = [];
+    reply = { type: "result", id: request.id, ok: true, result: { ...result, events: news } };
   } catch (e) {
     const code = e instanceof CommandError ? e.code : "failed";
     reply = { type: "result", id: request.id, ok: false, code, error: e instanceof Error ? e.message : String(e) };
@@ -52,8 +56,9 @@ async function answer(p: chrome.runtime.Port, request: Request): Promise<void> {
 chrome.runtime.onInstalled.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(connect);
-chrome.runtime.onMessage.addListener((m: "connect" | { chat: ChatAction }, sender) => {
+chrome.alarms.onAlarm.addListener(() => { connect(); endPopups(); });
+chrome.runtime.onMessage.addListener((m: "connect" | { chat: ChatAction } | { recorded: Recorded }, sender) => {
+  if (typeof m === "object" && "recorded" in m) { void recorded(m.recorded, sender.tab?.id); return; }
   // Only the extension's own pages may speak for the user, never a script inside a website.
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
   if (m === "connect") connect();
@@ -67,11 +72,19 @@ else chrome.action.onClicked.addListener(() => void (chrome as unknown as { side
 
 // ---------- the tab the app works in ----------
 
+/** The tabs of this task: the one the app opened, and those that opened from it. The last one is where the work is. */
+async function tabs(): Promise<number[]> {
+  return ((await chrome.storage.session.get(TABS_KEY))[TABS_KEY] as number[] | undefined) ?? [];
+}
+const setTabs = (list: number[]) => chrome.storage.session.set({ [TABS_KEY]: list });
+
 /** Only this tab is ever touched. The user's other tabs are left alone. */
 async function workTab(): Promise<chrome.tabs.Tab | undefined> {
-  const id = (await chrome.storage.session.get(TAB_KEY))[TAB_KEY] as number | undefined;
-  if (id === undefined) return undefined;
-  try { return await chrome.tabs.get(id); } catch { return undefined; }
+  for (const id of (await tabs()).reverse()) {
+    const tab = await chrome.tabs.get(id).catch(() => undefined);
+    if (tab) return tab;
+  }
+  return undefined;
 }
 
 async function requireTab(): Promise<chrome.tabs.Tab & { id: number }> {
@@ -122,6 +135,57 @@ async function requireSite(address: string): Promise<void> {
   throw new CommandError("not_allowed", `The user did not allow access to ${url.hostname}.`);
 }
 
+// ---------- recording what the user does ----------
+
+let lastStep = 0, lastCommand = 0;
+
+async function recordTab(): Promise<number | undefined> {
+  return (await chrome.storage.session.get(RECORD_KEY))[RECORD_KEY] as number | undefined;
+}
+
+/** Only steps from the tab that is being recorded are passed on. */
+async function recorded(step: Recorded, tabId: number | undefined): Promise<void> {
+  if (tabId === undefined || tabId !== (await recordTab())) return;
+  lastStep = Date.now();
+  port?.postMessage({ type: "recorded", step });
+}
+
+async function startRecording(): Promise<unknown> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (tab?.id === undefined || !/^https?:/.test(tab.url ?? "")) throw new CommandError("no_page", "Open the website where the task starts, then start recording again.");
+  await requireSite(tab.url!);
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.storage.session.set({ [RECORD_KEY]: tab.id });
+  await setTabs([tab.id]);
+  await chrome.action.setBadgeText({ text: "rec" });
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["record.js"] });
+  await recorded({ action: "open", text: tab.url!, secret: false, risky: false }, tab.id);
+  return {};
+}
+
+async function stopRecording(): Promise<unknown> {
+  await chrome.storage.session.remove(RECORD_KEY);
+  await chrome.action.setBadgeText({ text: "on" });
+  return {};
+}
+
+chrome.tabs.onUpdated.addListener(async (id, change) => {
+  if (!change.url && change.status !== "complete") return;
+  if (id !== (await recordTab())) return;
+  // A new address without a click just before it was typed or picked by the user.
+  if (change.url && change.status === "loading" && Date.now() - lastStep > 3000 && /^https?:/.test(change.url)) await recorded({ action: "open", text: change.url, secret: false, risky: false }, id);
+  await recordHere(id);
+});
+
+async function recordHere(id: number): Promise<void> {
+  try {
+    const { url } = await chrome.tabs.get(id);
+    if (id !== (await recordTab()) || !/^https?:/.test(url ?? "")) return;
+    await requireSite(url!);
+    await chrome.scripting.executeScript({ target: { tabId: id }, files: ["record.js"] });
+  } catch { /* the user did not allow this site, or left the page */ }
+}
+
 // ---------- commands ----------
 
 async function inPage(command: Command): Promise<unknown> {
@@ -130,23 +194,47 @@ async function inPage(command: Command): Promise<unknown> {
   await requireSite((await chrome.tabs.get(tab.id)).url ?? "");
   const target = { tabId: tab.id };
   await chrome.scripting.executeScript({ target, files: ["page.js"] });
+  // A message box from the page stops everything in it until somebody answers. The answer is the user's to give.
+  const box = setTimeout(() => port?.postMessage({ type: "notice", text: "The page is waiting. If it shows a message box, please answer it in the browser." }), 5000);
   const [frame] = await chrome.scripting.executeScript({
     target,
     args: [command],
     func: (c: unknown) => (globalThis as unknown as { __clickloom: (c: unknown) => unknown }).__clickloom(c),
-  });
+  }).finally(() => clearTimeout(box));
   const out = frame?.result as { ok: true; result: unknown } | { ok: false; code: string; error: string } | undefined;
   if (!out) throw new CommandError("failed", "The page gave no answer.");
   if (!out.ok) throw new CommandError(out.code, out.error);
   return out.result;
 }
 
+/**
+ * Chrome blocks popup windows after a click by an extension. So the site that is being worked on may open them, for as
+ * long as the work goes on. Firefox has no such setting, so there the browser itself may still block some.
+ */
+async function allowPopups(address: string): Promise<void> {
+  if (__BROWSER__ !== "chrome" || !/^https?:/.test(address)) return;
+  const { protocol, hostname } = new URL(address);
+  const allow = { primaryPattern: `${protocol}//${hostname}:*/*`, setting: "allow" as const };
+  await chrome.contentSettings.popups.set(allow);
+  await chrome.contentSettings.automaticDownloads.set(allow); // the same for a second download from one site
+}
+function endPopups(): void {
+  if (__BROWSER__ !== "chrome" || Date.now() - lastCommand < 60_000) return;
+  void chrome.contentSettings.popups.clear({});
+  void chrome.contentSettings.automaticDownloads.clear({});
+}
+
 /** Runs something that may load a new page, and waits for that page. */
-async function thenSettle(command: Command): Promise<unknown> {
-  const result = await inPage(command);
-  const { id } = await requireTab();
+async function thenSettle(command: Command & { ref: number }): Promise<unknown> {
+  const { id, url } = await requireTab();
+  await allowPopups(url ?? "");
+  // Described first, because the step may close the window or load another page.
+  const result = await inPage({ name: "target", ref: command.ref });
+  try { await inPage(command); }
+  catch (e) { if (e instanceof CommandError || await chrome.tabs.get(id).then(() => true, () => false)) throw e; }
   await sleep(400);
-  await waitForLoad(id);
+  const now = await workTab();
+  if (now?.id !== undefined) await waitForLoad(now.id);
   return result;
 }
 
@@ -158,7 +246,7 @@ async function run(c: Command): Promise<unknown> {
       let tab = await workTab();
       if (tab?.id === undefined) tab = await chrome.tabs.create({ url: url.href });
       else await chrome.tabs.update(tab.id, { url: url.href, active: true });
-      await chrome.storage.session.set({ [TAB_KEY]: tab!.id });
+      if ((await tabs()).at(-1) !== tab!.id) await setTabs([tab!.id!]);
       await sleep(200);
       await waitForLoad(tab!.id!);
       return { url: (await chrome.tabs.get(tab!.id!)).url };
@@ -173,6 +261,17 @@ async function run(c: Command): Promise<unknown> {
     case "click":
     case "submit":
       return thenSettle(c);
+    case "close_tab": {
+      // Only a tab that the work itself opened is closed, never one the user had.
+      if ((await tabs()).length < 2) throw new CommandError("last_tab", "This is the only tab of this task, so it stays open.");
+      await chrome.tabs.remove((await requireTab()).id);
+      await sleep(300);
+      return {};
+    }
+    case "wait_event": return waitFor(c.kind);
+    case "record_start": return startRecording();
+    case "record_stop": return stopRecording();
+    case "locate":
     case "snapshot":
     case "type":
     case "select":
@@ -185,9 +284,78 @@ async function run(c: Command): Promise<unknown> {
   }
 }
 
-// A link that opens a new tab moves the work there.
-chrome.tabs.onCreated.addListener(async (tab) => {
-  const work = await workTab();
-  if (work?.id !== undefined && tab.openerTabId === work.id && tab.id !== undefined && !tab.pendingUrl?.startsWith(chrome.runtime.getURL("")))
-    await chrome.storage.session.set({ [TAB_KEY]: tab.id });
+// ---------- what happens in the browser ----------
+
+// Listed here until the next answer to the app, which passes them on.
+let events: BrowserEvent[] = [];
+const waiting = new Set<() => void>();
+
+function happened(e: BrowserEvent): void {
+  events.push(e);
+  if (events.length > 20) events.shift();
+  for (const w of waiting) w();
+}
+
+/** While recording, the step before gets a note of what it caused, so that a replay can wait for the same thing. */
+async function causedByUser(kind: BrowserEvent["kind"], tabId: number): Promise<void> {
+  if (tabId === (await recordTab())) port?.postMessage({ type: "recorded", caused: kind });
+}
+
+// A link or script in the work tab opened a new tab or a popup window. The work moves there.
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async ({ sourceTabId, tabId }) => {
+  const list = await tabs();
+  if (list.at(-1) !== sourceTabId) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (!tab) return;
+  const kind = (await chrome.windows.get(tab.windowId)).type === "popup" ? "popup" : "tab";
+  await causedByUser(kind, sourceTabId);
+  await setTabs([...list, tabId]);
+  if ((await recordTab()) === sourceTabId) await chrome.storage.session.set({ [RECORD_KEY]: tabId });
+  await waitForLoad(tabId).catch(() => {});
+  await recordHere(tabId); // it may have loaded before it became the recorded tab
+  const now = await chrome.tabs.get(tabId).catch(() => tab);
+  happened({ kind, url: now.url || now.pendingUrl || "", title: now.title ?? "" });
 });
+
+// The tab was closed, by the page, the app or the user. The work goes back to the one that opened it.
+chrome.tabs.onRemoved.addListener(async (id) => {
+  const list = await tabs();
+  if (!list.includes(id)) return;
+  const left = list.filter((x) => x !== id);
+  if (list.at(-1) === id) {
+    await causedByUser("closed", id);
+    if ((await recordTab()) === id && left.length) await chrome.storage.session.set({ [RECORD_KEY]: left.at(-1) });
+  }
+  await setTabs(left);
+  const back = left.length ? await chrome.tabs.update(left.at(-1)!, { active: true }).catch(() => undefined) : undefined;
+  if (list.at(-1) === id) happened({ kind: "closed", url: back?.url ?? "", title: back?.title ?? "" });
+});
+
+chrome.downloads.onCreated.addListener(async (d) => {
+  // The browser does not say which tab started a download, so only one that comes right after a step here counts.
+  if (Date.now() - Math.max(lastStep, lastCommand) > 5000) return;
+  const work = await workTab();
+  if (!work?.id) return;
+  await causedByUser("download", work.id);
+  happened({ kind: "download", url: d.url.slice(0, 500), title: "" });
+});
+chrome.downloads.onChanged.addListener(async ({ id, state }) => {
+  if (!state || state.current === "in_progress") return;
+  const [d] = await chrome.downloads.search({ id });
+  if (d && Date.now() - lastCommand < 120_000) happened({ kind: state.current === "complete" ? "downloaded" : "download_failed", url: "", title: d.filename.split(/[\\/]/).at(-1) ?? "" });
+});
+
+/** Waits until something of this kind has happened. */
+async function waitFor(kind: BrowserEvent["kind"]): Promise<unknown> {
+  const end = Date.now() + 10_000;
+  while (!events.some((e) => e.kind === kind)) {
+    const left = end - Date.now();
+    if (left <= 0) throw new CommandError("no_event", NOTHING[kind]);
+    await new Promise<void>((r) => { waiting.add(r); setTimeout(r, left); }).finally(() => waiting.clear());
+  }
+  return {};
+}
+const NOTHING: Record<BrowserEvent["kind"], string> = {
+  tab: "No new tab opened.", popup: "No popup window opened.", closed: "The window did not close.",
+  download: "No download started.", downloaded: "The download did not finish.", download_failed: "",
+};

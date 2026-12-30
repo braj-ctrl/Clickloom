@@ -9,11 +9,16 @@ static class Page
 {
     public static async Task<JsonNode?> Snapshot(BrowserHub hub, string browser, CancellationToken ct)
     {
-        // The browser may restart the extension at any moment. It connects again by itself within seconds.
-        for (var end = DateTime.UtcNow.AddSeconds(30); !hub.Browsers.Contains(browser) && DateTime.UtcNow < end;) await Task.Delay(300, ct);
+        await Connected(hub, browser, ct);
         try { return await hub.Send(browser, new { name = "snapshot" }, ct); }
         catch (BrowserException e) when (e.Code == "no_page") { return null; }
         catch (BrowserException e) when (e.Code != "not_connected") { return new JsonObject { ["problem"] = e.Message }; }
+    }
+
+    /// <summary>The browser may restart the extension at any moment. It connects again by itself within seconds.</summary>
+    public static async Task Connected(BrowserHub hub, string browser, CancellationToken ct)
+    {
+        for (var end = DateTime.UtcNow.AddSeconds(30); !hub.Browsers.Contains(browser) && DateTime.UtcNow < end;) await Task.Delay(300, ct);
     }
 
     public static string Describe(JsonNode? page)
@@ -23,6 +28,7 @@ static class Page
         else if (page["problem"] is { } p) s.Append($"The page could not be read: {p}\n");
         else
         {
+            if (Safe((string?)page["dialog"]) is { Length: > 0 } d) s.Append($"A pop-up is open on top of the page. Deal with it first: {d}\n");
             s.Append($"Address: {page["url"]}\nTitle: {Safe((string?)page["title"])}\n\nElements:\n");
             foreach (var i in page["items"]!.AsArray())
             {
@@ -38,6 +44,22 @@ static class Page
         }
         return s.Append("</page>").ToString();
     }
+
+    /// <summary>Says in words what happened in the browser, such as a new tab. Empty when nothing did.</summary>
+    public static string News(JsonNode? result) => string.Join(" ", (result?["events"] as JsonArray ?? []).Select(e => (string?)e!["kind"] switch
+    {
+        "tab" => $"A new tab opened, and the work goes on there: {Where(e)}.",
+        "popup" => $"A popup window opened, and the work goes on there: {Where(e)}.",
+        "closed" => $"The tab or window closed. Now back at: {Where(e)}.",
+        "download" => "A download started.",
+        "downloaded" => $"The file {Safe((string?)e["title"])} was downloaded.",
+        "download_failed" => $"The download of {Safe((string?)e["title"])} did not finish.",
+        _ => "",
+    }));
+    static string Where(JsonNode e) => $"\"{Cut(Safe((string?)e["title"]), 100)}\" {Cut(Safe((string?)e["url"]), 300)}";
+
+    /// <summary>The first thing that a replay of this step should wait for, or null.</summary>
+    public static string? Caused(JsonNode? result) => (result?["events"] as JsonArray)?.Select(e => (string?)e!["kind"]).FirstOrDefault(k => k is "tab" or "popup" or "closed" or "download");
 
     /// <summary>Small models sometimes wrap the JSON in other text.</summary>
     public static JsonNode ParseJson(string raw)

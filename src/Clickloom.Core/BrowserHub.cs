@@ -22,6 +22,13 @@ public sealed class BrowserHub(string? pipeName = null) : IAsyncDisposable
     /// <summary>Raised when the user does something in the extension's chat. Gives the browser and the message.</summary>
     public event Action<string, JsonNode>? Chat;
 
+    /// <summary>Raised for every step the user does while recording.</summary>
+    public event Action<JsonNode>? Recorded;
+    /// <summary>Raised when the step before made something happen while recording, such as a new tab.</summary>
+    public event Action<string>? Caused;
+    /// <summary>Raised when the browser needs the user, for example to answer a message box.</summary>
+    public event Action<string>? Notice;
+
     public IReadOnlyCollection<string> Browsers => [.. _browsers.Keys];
 
     public void Start() => _ = Task.Run(Accept);
@@ -56,6 +63,9 @@ public sealed class BrowserHub(string? pipeName = null) : IAsyncDisposable
                         Changed?.Invoke();
                         break;
                     case "result": c.Complete(m); break;
+                    case "recorded" when (string?)m["caused"] is { } caused: Caused?.Invoke(caused); break;
+                    case "notice" when Team.Text(m["text"]) is { Length: > 0 } text: Notice?.Invoke(text); break;
+                    case "recorded" when m["step"] is { } step: Recorded?.Invoke(step); break;
                     case "chat" when name is not null: Chat?.Invoke(name, m); break;
                 }
             }

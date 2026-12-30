@@ -17,3 +17,4 @@ button:disabled { opacity: .5; cursor: default; }
 #ask { border: 2px solid #b35c00; border-radius: 8px; padding: .75rem; max-height: 45vh; overflow-y: auto; }
 #ask p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; }
 #input { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; margin-bottom: .5rem; }
+#secret { width: 100%; box-sizing: border-box; font: inherit; margin-bottom: .5rem; }

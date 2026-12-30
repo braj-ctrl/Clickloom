@@ -1,0 +1,30 @@
+<Window x:Class="Clickloom.App.FlowWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Saved task" Width="760" Height="600" MinWidth="600" MinHeight="460" FontSize="14" WindowStartupLocation="CenterOwner">
+  <DockPanel Margin="16">
+    <TextBlock DockPanel.Dock="Top" Text="Name" /><TextBox x:Name="NameBox" DockPanel.Dock="Top" Margin="0,2,0,12" AutomationProperties.Name="Name" />
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button Content="Save" Padding="20,6" Click="Save" />
+        <Button Content="Cancel" Padding="20,6" Margin="8,0,0,0" IsCancel="True" />
+      </StackPanel>
+      <TextBlock x:Name="Note" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite" />
+    </DockPanel>
+    <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="#40808080" Padding="0,10,0,0" Margin="0,10,0,0">
+      <StackPanel x:Name="Detail" MinHeight="96">
+        <TextBlock x:Name="TextLabel" />
+        <TextBox x:Name="StepText" Margin="0,2,0,8" TextChanged="TextEdited" AutomationProperties.LabeledBy="{Binding ElementName=TextLabel}" />
+        <PasswordBox x:Name="StepSecret" Margin="0,2,0,8" PasswordChanged="SecretEdited" AutomationProperties.LabeledBy="{Binding ElementName=TextLabel}" />
+        <CheckBox x:Name="AskBox" Content="Ask me before this step" Click="AskEdited" />
+      </StackPanel>
+    </Border>
+    <StackPanel DockPanel.Dock="Right" Width="150" Margin="12,0,0,0">
+      <Button x:Name="UpButton" Content="Move up" Padding="0,5" Click="Up" />
+      <Button x:Name="DownButton" Content="Move down" Padding="0,5" Margin="0,6,0,0" Click="Down" />
+      <Button x:Name="RemoveButton" Content="Delete step" Padding="0,5" Margin="0,6,0,0" Click="Remove" />
+      <Button x:Name="TestButton" Content="Test this step" Padding="0,5" Margin="0,18,0,0" Click="Test" />
+      <TextBlock Text="Add after this step" Margin="0,18,0,2" />
+      <ComboBox x:Name="AddBox" SelectionChanged="Add" AutomationProperties.Name="Add a step after this one" />
+    </StackPanel>
+    <ListBox x:Name="List" SelectionChanged="Pick" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Steps" />
+  </DockPanel>
+</Window>
