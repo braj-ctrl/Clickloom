@@ -94,6 +94,7 @@ jobs:
           (cd "$RUNNER_TEMP" && npx -y @puppeteer/browsers@2 install chrome@stable)
           export CHROME="$(cygpath -w "$(find "$RUNNER_TEMP" -name chrome.exe | head -1)")"
           dotnet src/Clickloom.Cli/bin/Debug/net10.0/clickloom-cli.dll --serve --bonsai ${{ matrix.size }} --data "$RUNNER_TEMP/data" > serve.txt 2>&1 &
-          for i in $(seq 900); do grep -q READY serve.txt && break; sleep 1; done
+          for i in $(seq 900); do grep -qE "READY|Unhandled" serve.txt && break; sleep 1; done
           cat serve.txt
+          grep -q READY serve.txt
           node tests/bench.mjs --llm "$(sed -n 's/^MODEL //p' serve.txt | tr -d '\r')" --shard ${{ matrix.shard }}/4 --agents ${{ matrix.agents }} --tasks "${{ inputs.tasks }}"

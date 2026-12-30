@@ -71,6 +71,10 @@ public static class Searx
 public sealed class Bonsai(string dataDir, HttpClient http)
 {
     public const string LlamaTag = "b11669";
+    // A fixed address and checksum, because GitHub's list of releases refuses networks that ask often.
+    // The Vulkan build uses the graphics card when there is one and the processor when there is not.
+    const string LlamaUrl = $"https://github.com/ggml-org/llama.cpp/releases/download/{LlamaTag}/llama-{LlamaTag}-bin-win-vulkan-x64.zip";
+    const string LlamaHash = "2c07574e7bde71321cb785282b20cc821e951132149eeceeea32ddebdbf0598e";
     public static readonly string[] Sizes = ["4B", "9B"];
 
     static string FileName(string size) => $"Ternary-Bonsai-2-{size}-Q2_0.gguf";
@@ -86,13 +90,8 @@ public sealed class Bonsai(string dataDir, HttpClient http)
     {
         if (FindServer() is null)
         {
-            var release = JsonNode.Parse(await http.GetStringAsync($"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{LlamaTag}", ct))!;
-            // The Vulkan build uses the graphics card when there is one and the processor when there is not.
-            var asset = release["assets"]!.AsArray().FirstOrDefault(a => ((string)a!["name"]!).EndsWith("bin-win-vulkan-x64.zip"))
-                ?? throw new InvalidOperationException("The AI engine's download was not found.");
-            var hash = ((string?)asset["digest"])?.Replace("sha256:", "") ?? throw new InvalidOperationException("The AI engine's download has no checksum.");
             var zip = Path.Combine(dataDir, "llama.zip");
-            await Fetch((string)asset["browser_download_url"]!, zip, hash, "AI engine", progress, ct);
+            await Fetch(LlamaUrl, zip, LlamaHash, "AI engine", progress, ct);
             var temp = LlamaDir + ".part";
             if (Directory.Exists(temp)) Directory.Delete(temp, true);
             System.IO.Compression.ZipFile.ExtractToDirectory(zip, temp);
