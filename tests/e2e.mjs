@@ -168,7 +168,7 @@ const tests = {
     const chat = await browser.openPage("chat.html");
     const until = async (js) => { for (let i = 0; i < 100; i++) { if (await chat(js)) return; await new Promise((r) => setTimeout(r, 200)); } throw new Error(`Never true: ${js}\n${await chat("document.body.innerText")}`); };
     const say = (t) => chat(`document.getElementById("input").value = ${JSON.stringify(t)}; document.getElementById("send").click()`);
-    await until(`!document.getElementById("input").disabled`);
+    await until(`document.getElementById("input")?.disabled === false`);
     hold = "browser"; // the AI service waits, so that the second message surely arrives in the middle of the task
     await say("Look at the shop");
     for (let i = 0; !release; i++) if (i > 300) throw new Error("The AI was never asked. The chat shows:\n" + (await chat("document.body.innerText"))); else await new Promise((r) => setTimeout(r, 50));
@@ -349,7 +349,7 @@ Object.assign(tests, {
     let kill = await browser.serveChat(args);
     const chat = await browser.openPage("chat.html");
     const until = async (js) => { for (let i = 0; i < 150; i++) { if (await chat(js)) return; await new Promise((r) => setTimeout(r, 200)); } throw new Error(`Never true: ${js}\n${await chat("document.body.innerText")}`); };
-    await until(`!document.getElementById("input").disabled`);
+    await until(`document.getElementById("input")?.disabled === false`);
     await chat(`document.getElementById("input").value = "Order as Eve, then read the prices"; document.getElementById("send").click()`);
     await until(`!document.getElementById("ask").hidden`); await chat(`document.getElementById("yes").click()`);
     while (team.browser.length) await new Promise((r) => setTimeout(r, 50));
@@ -357,7 +357,7 @@ Object.assign(tests, {
     await writeFile(path.join(data, "tasks", "broken.dat"), "{ not a file");
     team = { planner: [finish("Ordered; 42.50")], checker: [ok], judge: [accept], browser: [["read_table"], ["done", "", "Lamp 42.50"]] };
     kill = await browser.serveChat(args);
-    await until(`!document.getElementById("input").disabled`);
+    await until(`document.getElementById("input")?.disabled === false`);
     assert.equal(await chat(`document.querySelectorAll(".answer").length`), 0);
     await until(`!document.getElementById("continue").hidden`); // the stopped task is shown again by itself
     await chat(`document.getElementById("continue").click()`);

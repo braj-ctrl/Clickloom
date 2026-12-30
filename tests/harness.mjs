@@ -47,6 +47,7 @@ export async function startBrowser() {
     await new Promise((r) => (ws.onopen = r));
     let id = 0; const waiting = new Map();
     ws.onmessage = (e) => { const m = JSON.parse(e.data); waiting.get(m.id)?.(m.result); };
+    ws.onclose = () => { for (const answer of waiting.values()) answer({ result: {} }); }; // a click can close its own window before it is answered
     const send = (method, params) => new Promise((r) => { waiting.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
     const run = async (expression) => { const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; };
     // Real input, as from a person: the page cannot tell it apart.
